@@ -713,6 +713,80 @@ const extractSessionStats = (doc) => {
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
+// In BR v0.2 an inference_engine component's accelerator.count is the chips one
+// replica uses (llm-d-benchmark writes tp * dp_local), and replicas is how many
+// copies run. The chips the run used are the sum over engine components of
+// replicas * count, so a P/D run counts both its prefill and decode pools.
+const brv02EngineComponents = (stack) => (
+    Array.isArray(stack)
+        ? stack.filter(c => c?.standardized && c.standardized.kind === 'inference_engine')
+        : []
+);
+
+const brv02Replicas = (comp) => {
+    const r = Number(comp?.standardized?.replicas);
+    return Number.isInteger(r) && r >= 1 ? r : 1;
+};
+
+/**
+ * Total accelerators used by a BR v0.2 scenario.stack: sum of replicas * accelerator.count
+ * over inference_engine components. Returns null when no engine component declares a count.
+ */
+export function brv02StackAcceleratorCount(stack) {
+    let total = 0;
+    for (const comp of brv02EngineComponents(stack)) {
+        const count = Number(comp.standardized.accelerator?.count);
+        if (!Number.isFinite(count) || count <= 0) continue;
+        total += count * brv02Replicas(comp);
+    }
+    return total > 0 ? total : null;
+}
+
+const setPerReplicaCount = (comp, chips) => {
+    if (!comp.standardized.accelerator) comp.standardized.accelerator = {};
+    const replicas = brv02Replicas(comp);
+    if (chips % replicas === 0) {
+        comp.standardized.accelerator.count = chips / replicas;
+    } else {
+        comp.standardized.accelerator.count = chips;
+        comp.standardized.replicas = 1;
+    }
+};
+
+/**
+ * Writes a run-level chip count into a BR v0.2 scenario.stack (mutates it).
+ *
+ * Stacks without inference_engine components keep the old behavior of setting
+ * accelerator.count on every component. Stacks with engine components are left
+ * alone when they already add up to the count, so exporting a parsed run does not
+ * turn per-replica counts into the run total. Otherwise the primary engine is
+ * resized so the stack adds up to the count; if the other engines alone already
+ * use that many chips the stack is left as is.
+ */
+export function applyBRV02StackAcceleratorCount(stack, accelerator_count) {
+    const countNum = Number(accelerator_count);
+    if (!Array.isArray(stack) || !Number.isFinite(countNum) || countNum <= 0) return stack;
+
+    const engines = brv02EngineComponents(stack);
+    if (engines.length === 0) {
+        stack.forEach(comp => {
+            if (comp?.standardized) {
+                if (!comp.standardized.accelerator) comp.standardized.accelerator = {};
+                comp.standardized.accelerator.count = countNum;
+            }
+        });
+        return stack;
+    }
+
+    if (brv02StackAcceleratorCount(stack) === countNum) return stack;
+
+    const [primary, ...others] = engines;
+    const othersTotal = brv02StackAcceleratorCount(others) || 0;
+    const needed = countNum - othersTotal;
+    if (needed > 0) setPerReplicaCount(primary, needed);
+    return stack;
+}
+
 const extractComponents = (stack) => {
     const components = [];
     if (!Array.isArray(stack)) return components;
@@ -792,7 +866,7 @@ export function parseReportV02(yamlText, filename) {
     const scenario = {
         model: modelVal,
         hardware: accelVal,
-        acceleratorCount: accel.count ?? (extractAcceleratorCount(accelVal) > 1 ? extractAcceleratorCount(accelVal) : null),
+        acceleratorCount: brv02StackAcceleratorCount(stack) ?? accel.count ?? (extractAcceleratorCount(accelVal) > 1 ? extractAcceleratorCount(accelVal) : null),
         tp: parallelism.tp ?? null,
         role: std.role || 'aggregate',
         inferenceTool: inferenceToolVal,
@@ -1767,17 +1841,7 @@ export function mutateRawReportMetadata(rawReport, {
 
     // 3b. Update accelerator count in scenario.stack
     if (accelerator_count !== undefined && accelerator_count !== null) {
-        const countNum = Number(accelerator_count);
-        if (!isNaN(countNum) && countNum > 0) {
-            if (newReport.scenario && Array.isArray(newReport.scenario.stack)) {
-                newReport.scenario.stack.forEach(comp => {
-                    if (comp.standardized) {
-                        if (!comp.standardized.accelerator) comp.standardized.accelerator = {};
-                        comp.standardized.accelerator.count = countNum;
-                    }
-                });
-            }
-        }
+        applyBRV02StackAcceleratorCount(newReport.scenario?.stack, accelerator_count);
     }
 
     // 4. Update inference_tool & version (serving stack) in scenario.stack
