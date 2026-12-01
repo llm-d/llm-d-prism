@@ -131,4 +131,53 @@ describe('server exporter syncPayloadMetadataToRawReport', () => {
         expect(filename).toContain('.zip');
         expect(buffer.length).toBeGreaterThan(0);
     });
+    it('keeps per-replica counts when exporting a multi-replica P/D run whose total matches the payload', () => {
+        const engine = (role: string, replicas: number, count: number) => ({
+            standardized: {
+                kind: 'inference_engine',
+                role,
+                replicas,
+                model: { name: 'qwen3-32b' },
+                accelerator: { model: 'H100', count },
+            },
+        });
+        const payload = {
+            runId: '33333333-3333-4333-8333-333333333331',
+            runLabel: 'Run P/D',
+            model_name: 'qwen3-32b',
+            format: 'brv02',
+            hardware: { hardware_name: 'H100', accelerator_count: 6 },
+            entries: [{
+                run_id: '33333333-3333-4333-8333-333333333332',
+                filename: 'stage_0.yaml',
+                raw_report: { version: '0.2', scenario: { stack: [engine('prefill', 2, 1), engine('decode', 1, 4)] } },
+            }],
+        } as unknown as PrismResultPayload;
+
+        const synced = syncPayloadMetadataToRawReport(payload.entries[0].raw_report, payload);
+        const parsedBack = yaml.load(serializeRawReportToYaml(synced)) as ParsedExportReport;
+        expect(parsedBack.scenario.stack.map(c => c.standardized.accelerator.count)).toEqual([1, 4]);
+    });
+
+    it('does not shrink a multi-replica stack when the payload has no explicit count', () => {
+        const payload = {
+            runId: '44444444-4444-4444-8444-444444444441',
+            runLabel: 'Run replicas',
+            model_name: 'qwen3-32b',
+            format: 'brv02',
+            hardware: { hardware_name: 'H100' },
+            entries: [{
+                run_id: '44444444-4444-4444-8444-444444444442',
+                filename: 'stage_0.yaml',
+                raw_report: {
+                    version: '0.2',
+                    scenario: { stack: [{ standardized: { kind: 'inference_engine', role: 'replica', replicas: 2, accelerator: { model: 'H100', count: 4 } } }] },
+                },
+            }],
+        } as unknown as PrismResultPayload;
+
+        const synced = syncPayloadMetadataToRawReport(payload.entries[0].raw_report, payload);
+        const parsedBack = yaml.load(serializeRawReportToYaml(synced)) as ParsedExportReport;
+        expect(parsedBack.scenario.stack[0].standardized.accelerator.count).toBe(4);
+    });
 });
