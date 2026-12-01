@@ -2304,3 +2304,57 @@ describe('pod startup duration units', () => {
             .toEqual(report.results.observability.pod_startup_times.aggregate);
     });
 });
+
+describe('BR v0.2 chip count across replicas and P/D roles', () => {
+    const engine = (role, replicas, count) => ({
+        standardized: {
+            kind: 'inference_engine',
+            tool: 'vllm',
+            role,
+            replicas,
+            model: { name: 'qwen3-32b' },
+            accelerator: { model: 'H100', count, parallelism: { tp: count } },
+        },
+    });
+    const report = (stack) => ({ version: '0.2', scenario: { stack }, results: {} });
+
+    it('multiplies per-replica count by replicas for an aggregate stack', () => {
+        const stage = parseReportV02(report([engine('replica', 4, 2)]), 'report.yaml');
+        expect(stage.scenario.acceleratorCount).toBe(8);
+        expect(stageToEntry(stage).accelerator_count).toBe(8);
+    });
+
+    it('sums prefill and decode pools for a disaggregated stack', () => {
+        const stage = parseReportV02(report([engine('prefill', 2, 1), engine('decode', 1, 4)]), 'report.yaml');
+        expect(stage.scenario.acceleratorCount).toBe(6);
+        expect(stageToEntry(stage).accelerator_count).toBe(6);
+    });
+
+    it('ignores non-engine components and keeps single-replica counts as is', () => {
+        const gateway = { standardized: { kind: 'generic', tool: 'gateway', accelerator: { model: 'H100', count: 3 } } };
+        const stage = parseReportV02(report([gateway, engine('replica', 1, 8)]), 'report.yaml');
+        expect(stage.scenario.acceleratorCount).toBe(8);
+    });
+
+    it('leaves per-replica counts untouched when the run total already matches', () => {
+        const mutated = mutateRawReportMetadata(report([engine('prefill', 2, 1), engine('decode', 1, 4)]), { accelerator_count: 6 });
+        expect(mutated.scenario.stack.map(c => [c.standardized.replicas, c.standardized.accelerator.count])).toEqual([[2, 1], [1, 4]]);
+        expect(parseReportV02(mutated, 'report.yaml').scenario.acceleratorCount).toBe(6);
+    });
+
+    it('round-trips an edited chip count without multiplying it by replicas', () => {
+        const mutated = mutateRawReportMetadata(report([engine('replica', 4, 2)]), { accelerator_count: 16 });
+        expect(mutated.scenario.stack[0].standardized.replicas).toBe(4);
+        expect(mutated.scenario.stack[0].standardized.accelerator.count).toBe(4);
+        expect(parseReportV02(mutated, 'report.yaml').scenario.acceleratorCount).toBe(16);
+
+        const uneven = mutateRawReportMetadata(report([engine('replica', 4, 2)]), { accelerator_count: 6 });
+        expect(parseReportV02(uneven, 'report.yaml').scenario.acceleratorCount).toBe(6);
+    });
+
+    it('resizes the primary engine so a P/D stack adds up to an edited count', () => {
+        const mutated = mutateRawReportMetadata(report([engine('prefill', 2, 1), engine('decode', 1, 4)]), { accelerator_count: 8 });
+        expect(mutated.scenario.stack[1].standardized.accelerator.count).toBe(4);
+        expect(parseReportV02(mutated, 'report.yaml').scenario.acceleratorCount).toBe(8);
+    });
+});
