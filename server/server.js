@@ -35,6 +35,7 @@ import {
     getResultsStoreUploadPath
 } from './buckets.js';
 import { parseGitCommit } from './git.js';
+import { createRegressionsStore } from './regressions.js';
 import { isS3ResultsStore, resolveS3ResultsStore, unknownResultsStoreBackend } from './results/backend.ts';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1016,133 +1017,41 @@ const parseServerRegressionReport = (content, filePath, metadataContent, jsonCon
     }
 };
 
-let regressionsCache = null;
-let lastRegressionsFetch = 0;
-const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
-
-app.get('/api/regressions', async (req, res) => {
-    const bypassCache = req.query.refresh === 'true';
-    const now = Date.now();
-
-    if (regressionsCache && (now - lastRegressionsFetch < CACHE_TTL) && !bypassCache) {
-        console.log('[Regressions API] Returning cached data');
-        return res.json(regressionsCache);
+async function getGcsAccessToken() {
+    let client;
+    const adcPath = process.env.GOOGLE_APPLICATION_DEFAULT_CREDENTIALS;
+    if (adcPath && fs.existsSync(adcPath)) {
+        try {
+            const creds = JSON.parse(fs.readFileSync(adcPath, 'utf8'));
+            if (creds.type === 'authorized_user') {
+                client = new UserRefreshClient({
+                    clientId: creds.client_id,
+                    clientSecret: creds.client_secret,
+                    refreshToken: creds.refresh_token
+                });
+            }
+        } catch (e) {
+            console.warn('Failed to parse ADC file for explicit auth:', e);
+        }
     }
 
+    if (!client) {
+        client = await auth.getClient();
+    }
+    const token = await client.getAccessToken();
+    return token.token;
+}
+
+const regressionsStore = createRegressionsStore({
+    getAccessToken: getGcsAccessToken,
+    parseReport: parseServerRegressionReport,
+});
+
+app.get('/api/regressions', async (req, res) => {
     try {
-        console.log('[Regressions API] Fetching fresh data from GCS...');
-        let client;
-        const adcPath = process.env.GOOGLE_APPLICATION_DEFAULT_CREDENTIALS;
-        if (adcPath && fs.existsSync(adcPath)) {
-            try {
-                const creds = JSON.parse(fs.readFileSync(adcPath, 'utf8'));
-                if (creds.type === 'authorized_user') {
-                    client = new UserRefreshClient({
-                        clientId: creds.client_id,
-                        clientSecret: creds.client_secret,
-                        refreshToken: creds.refresh_token
-                    });
-                }
-            } catch (e) {
-                console.warn('Failed to parse ADC file for explicit auth:', e);
-            }
-        }
-
-        if (!client) {
-            client = await auth.getClient();
-        }
-        const token = await client.getAccessToken();
-        const accessToken = token.token;
-
-        let allItems = [];
-        let pageToken = '';
-        let hasMore = true;
-
-        while (hasMore) {
-            const listUrl = `https://storage.googleapis.com/storage/v1/b/llm-d-benchmarks/o?prefix=regressions/optimized-baseline/` +
-                (pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '');
-            const response = await fetch(listUrl, {
-                headers: { 'Authorization': `Bearer ${accessToken}` }
-            });
-            if (!response.ok) {
-                throw new Error(`Failed to list GCS bucket: ${response.status}`);
-            }
-            const data = await response.json();
-            if (data.items) {
-                allItems = allItems.concat(data.items);
-            }
-            if (data.nextPageToken) {
-                pageToken = data.nextPageToken;
-            } else {
-                hasMore = false;
-            }
-        }
-
-        const reportItems = allItems.filter(item => item.name.endsWith('.yaml') && item.name.includes('benchmark_report_v0.2'));
-        const reports = [];
-
-        await Promise.all(reportItems.map(async (item) => {
-            try {
-                const parentPath = item.name.substring(0, item.name.lastIndexOf('/'));
-                const metadataPath = parentPath + '/run_metadata.yaml';
-
-                const filename = item.name.substring(item.name.lastIndexOf('/') + 1);
-                const jsonFilename = filename.replace('benchmark_report_v0.2,_', '').replace('.yaml', '');
-                const jsonPath = parentPath + '/' + jsonFilename;
-
-                const parts = item.name.split('/');
-                let configPath = '';
-                if (parts.length >= 6) {
-                    configPath = parts.slice(0, 6).join('/') + '/plan/' + parts[1] + '/config.yaml';
-                }
-
-                const reportUrl = `https://storage.googleapis.com/storage/v1/b/llm-d-benchmarks/o/${encodeURIComponent(item.name)}?alt=media`;
-                const metadataUrl = `https://storage.googleapis.com/storage/v1/b/llm-d-benchmarks/o/${encodeURIComponent(metadataPath)}?alt=media`;
-                const jsonUrl = `https://storage.googleapis.com/storage/v1/b/llm-d-benchmarks/o/${encodeURIComponent(jsonPath)}?alt=media`;
-                const configUrl = configPath ? `https://storage.googleapis.com/storage/v1/b/llm-d-benchmarks/o/${encodeURIComponent(configPath)}?alt=media` : '';
-
-                const [reportRes, metadataRes, jsonRes, configRes] = await Promise.all([
-                    fetch(reportUrl, { headers: { 'Authorization': `Bearer ${accessToken}` } }),
-                    fetch(metadataUrl, { headers: { 'Authorization': `Bearer ${accessToken}` } }).catch(() => null),
-                    fetch(jsonUrl, { headers: { 'Authorization': `Bearer ${accessToken}` } }).catch(() => null),
-                    configUrl ? fetch(configUrl, { headers: { 'Authorization': `Bearer ${accessToken}` } }).catch(() => null) : null
-                ]);
-
-                if (!reportRes.ok) return;
-
-                const content = await reportRes.text();
-                let metadataContent = null;
-                if (metadataRes && metadataRes.ok) {
-                    metadataContent = await metadataRes.text();
-                }
-
-                let jsonContent = null;
-                if (jsonRes && jsonRes.ok) {
-                    try {
-                        jsonContent = await jsonRes.json();
-                    } catch (err) {
-                        console.warn('Failed to parse JSON content:', jsonPath, err);
-                    }
-                }
-
-                let planConfigContent = null;
-                if (configRes) {
-                    if (configRes.ok) {
-                        planConfigContent = await configRes.text();
-                    } else {
-                        console.warn(`[Regressions API] Failed to fetch configUrl: ${configUrl} status: ${configRes.status}`);
-                    }
-                }
-
-                const parsed = parseServerRegressionReport(content, item.name, metadataContent, jsonContent, planConfigContent);
-                if (parsed) reports.push(parsed);
-            } catch (e) {
-                console.warn(`Failed to parse file ${item.name}:`, e);
-            }
-        }));
-
-        regressionsCache = reports;
-        lastRegressionsFetch = now;
+        const reports = await regressionsStore.getRegressions({
+            refresh: req.query.refresh === 'true',
+        });
         res.json(reports);
     } catch (err) {
         console.error('[Regressions API Error]', err);
