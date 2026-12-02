@@ -1,6 +1,13 @@
 # Typos configuration
 # https://github.com/crate-ci/typos
 
+[files]
+extend-exclude = [
+  # Generated esbuild CLI bundle (built via `npm run build:cli` from cli/prism.ts);
+  # includes bundled third-party dependencies such as non-English zod locales.
+  "skills/prism-results/scripts/prism.mjs",
+]
+
 [default.extend-words]
 # Azure Kubernetes Service abbreviation
 AKS = "AKS"
