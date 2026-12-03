@@ -37,6 +37,23 @@ const isOAuthConfigured = (): boolean => {
     return !!(GITHUB_CLIENT_ID && GITHUB_CLIENT_SECRET);
 };
 
+/**
+ * The GitHub organization whose admins approve results (and whose members may
+ * contribute) on this Prism, or null for none. llm-d Prism (PRISM_BRAND=llm-d)
+ * trusts the llm-d org, as it always has. Every other Prism relies on its own
+ * allowlists in the IAM bucket (see iam.ts), so an llm-d org admin isn't an
+ * approver on, say, an internal Google Cloud Prism, unless that deployment
+ * names an org with PRISM_GITHUB_ADMIN_ORG. Read on each call, so it follows
+ * the environment it's given. PRISM_BRAND must be set to llm-d explicitly:
+ * the app falls back to llm-d's logo when it's unset (src/config/site.js), but
+ * that default never makes llm-d's org admins approvers.
+ */
+export function githubAdminOrg(env: Record<string, string | undefined> = process.env): string | null {
+    const named = (env.PRISM_GITHUB_ADMIN_ORG || '').trim();
+    if (named) return named;
+    return env.PRISM_BRAND === 'llm-d' ? 'llm-d' : null;
+}
+
 // Middleware to enforce configuration check
 oauthRouter.use((req: Request, res: Response, next) => {
     if (req.path.startsWith('/api/auth/github')) {
@@ -152,6 +169,7 @@ export async function validateGitHubToken(token: string, { cached = false }: { c
 
 /** `definitive` is false when a permission lookup failed and the result fell back to less. */
 async function fetchGitHubIdentity(token: string): Promise<{ identity: GitHubIdentity; definitive: boolean }> {
+    // No test or mock tokens here: anything this accepts is accepted in production too.
     const userResponse = await fetch('https://api.github.com/user', {
         headers: {
             'Authorization': `Bearer ${token}`,
@@ -166,54 +184,59 @@ async function fetchGitHubIdentity(token: string): Promise<{ identity: GitHubIde
     const userData = await userResponse.json() as { login: string, avatar_url?: string };
     const username = userData.login;
 
-    // Resolve organization membership role
+    // Resolve organization membership role, only where this Prism trusts an
+    // org (llm-d Prism trusts llm-d; see githubAdminOrg).
     let orgRole: PermissionLevel = 'none';
     let orgLookupComplete = true;
     const encodedUsername = encodeURIComponent(username);
-    try {
-        const orgResponse = await fetch(`https://api.github.com/orgs/llm-d/memberships/${encodedUsername}`, {
-            headers: {
-                'Authorization': `Bearer ${token}`,
-                'User-Agent': 'llm-d-prism'
-            }
-        });
-        if (orgResponse.ok) {
-            const orgData = await orgResponse.json() as { role?: string; state?: string };
-            if (orgData.state === 'active') {
-                if (orgData.role === 'admin') {
-                    orgRole = 'admin';
-                } else if (orgData.role === 'member') {
-                    orgRole = 'user';
-                }
-            }
-        } else if (orgResponse.status === 403) {
-            // A plain 403 (org restricts OAuth apps, missing scope) is a stable answer; a
-            // rate-limit 403 is temporary, so a result computed during it is not cached.
-            if (orgResponse.headers?.get?.('x-ratelimit-remaining') === '0' || orgResponse.headers?.get?.('retry-after')) {
-                orgLookupComplete = false;
-            }
-            console.warn(
-                `GitHub org membership check returned 403 for ${username}; ` +
-                `ensure token has 'read:org' scope or the GitHub App is installed on 'llm-d' with Members: Read-only. ` +
-                `Falling back to public_members check.`
-            );
-            const publicMemberResponse = await fetch(`https://api.github.com/orgs/llm-d/public_members/${encodedUsername}`, {
+    const adminOrg = githubAdminOrg();
+    if (adminOrg) {
+        const encodedOrg = encodeURIComponent(adminOrg);
+        try {
+            const orgResponse = await fetch(`https://api.github.com/orgs/${encodedOrg}/memberships/${encodedUsername}`, {
                 headers: {
                     'Authorization': `Bearer ${token}`,
                     'User-Agent': 'llm-d-prism'
                 }
             });
-            if (publicMemberResponse.status === 204) {
-                orgRole = 'user';
-            } else if (publicMemberResponse.status !== 404) {
+            if (orgResponse.ok) {
+                const orgData = await orgResponse.json() as { role?: string; state?: string };
+                if (orgData.state === 'active') {
+                    if (orgData.role === 'admin') {
+                        orgRole = 'admin';
+                    } else if (orgData.role === 'member') {
+                        orgRole = 'user';
+                    }
+                }
+            } else if (orgResponse.status === 403) {
+                // A plain 403 (org restricts OAuth apps, missing scope) is a stable answer; a
+                // rate-limit 403 is temporary, so a result computed during it is not cached.
+                if (orgResponse.headers?.get?.('x-ratelimit-remaining') === '0' || orgResponse.headers?.get?.('retry-after')) {
+                    orgLookupComplete = false;
+                }
+                console.warn(
+                    `GitHub org membership check returned 403 for ${username}; ` +
+                    `ensure token has 'read:org' scope or the GitHub App is installed on '${adminOrg}' with Members: Read-only. ` +
+                    `Falling back to public_members check.`
+                );
+                const publicMemberResponse = await fetch(`https://api.github.com/orgs/${encodedOrg}/public_members/${encodedUsername}`, {
+                    headers: {
+                        'Authorization': `Bearer ${token}`,
+                        'User-Agent': 'llm-d-prism'
+                    }
+                });
+                if (publicMemberResponse.status === 204) {
+                    orgRole = 'user';
+                } else if (publicMemberResponse.status !== 404) {
+                    orgLookupComplete = false;
+                }
+            } else if (orgResponse.status !== 404) {
                 orgLookupComplete = false;
             }
-        } else if (orgResponse.status !== 404) {
+        } catch (e) {
             orgLookupComplete = false;
+            console.warn(`Error checking ${adminOrg} organization membership for user ${username}:`, e);
         }
-    } catch (e) {
-        orgLookupComplete = false;
-        console.warn(`Error checking llm-d organization membership for user ${username}:`, e);
     }
 
     // Resolve allowlist role

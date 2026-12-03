@@ -1,27 +1,76 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import {
-    ScatterChart, Scatter, CartesianGrid, Tooltip,
+    LineChart, Line, CartesianGrid, Tooltip,
 } from 'recharts';
 import {
-    ExternalLink, ChevronDown, ChevronUp, Check, Code,
+    ExternalLink, Check, Code,
 } from 'lucide-react';
-import { WellLitHeader, Button, Badge, Modal, Panel, ToggleGroup, Spinner, ChartTooltip, ChartXAxis, ChartYAxis, SafeResponsiveContainer, seriesColor, gridProps, getChartTheme, getAxisConfig } from './ui';
+import {
+    WellLitHeader,
+    Button,
+    Badge,
+    Modal,
+    ToggleGroup,
+    StatPills,
+    Spinner,
+    ChartContainer,
+    ChartFilterRow,
+    ChartFilterGroup,
+    ChartCapControl,
+    ChartTooltip,
+    ChartTooltipRow,
+    SeriesPercentileLegend,
+    SeriesLineSwatch,
+    SeriesMarkerSvg,
+    CustomSeriesDot,
+    ChartXAxis,
+    ChartYAxis,
+    SafeResponsiveContainer,
+    seriesColor,
+    gridProps,
+    cursorProps,
+    tooltipProps,
+    getChartTheme,
+    getAxisConfig,
+    GoogleMark,
+} from './ui';
 import { cn } from '../utils/cn';
 import { scanAgenticWorkloads } from '../utils/gcsScanner';
-import { getLocalDashboardRuns } from '../utils/dashboardHelpers';
+import { getLocalDashboardRuns, renderWellLitProofOutcome } from '../utils/dashboardHelpers';
+import { FALLBACK_AGENTIC_DATA } from '../utils/wellLitPathData.js';
+import { AGENTIC_PROOF, computeAgenticProof } from '../utils/wellLitProofs.js';
 
 const SCENARIOS = [
-    { id: 0, name: 'K8s Service (Reference)', label: 'Reference', description: 'Standard K8s round-robin pod routing' },
-    { id: 1, name: 'llm-d Routing', label: 'Opt 1: Intelligent Routing', description: 'Prefix & KV-cache-aware cluster gateway routing' },
-    { id: 2, name: 'Combined Optimizations', label: 'Opt 2: Combined', description: 'Pallas kernels + stream-load + FP8' }
+    {
+        id: 0,
+        name: 'K8s Service (Reference)',
+        description: 'Standard Kubernetes round-robin service endpoint',
+    },
+    {
+        id: 1,
+        name: 'llm-d Routing',
+        description: 'Prefix & KV-cache-aware cluster gateway routing',
+        guideUrl: 'https://github.com/llm-d/llm-d/tree/main/guides/agentic-serving',
+    },
+    {
+        id: 2,
+        name: 'Combined Optimizations',
+        description: 'Pallas kernels + stream-load + FP8 quantization',
+        guideUrl: 'https://github.com/llm-d/llm-d/tree/main/guides/agentic-serving',
+    },
 ];
 
-// Shared chart palette slots, assigned stably by scenario id with hue-family
-// continuity to the old per-dashboard hexes (orange→amber, cyan→sky, emerald→emerald).
+// Shared CVD-safe chart palette slots, assigned stably by scenario id:
 const SCENARIO_COLORS = {
-    0: seriesColor(2), // amber — K8s Service (Reference)
-    1: seriesColor(1), // sky — llm-d Routing
+    0: seriesColor(2), // amber   — K8s Service (Reference)
+    1: seriesColor(1), // sky     — llm-d Routing
     2: seriesColor(0), // emerald — Combined Optimizations
+};
+
+const SCENARIO_SHAPES = {
+    0: 'circle',
+    1: 'diamond',
+    2: 'triangle',
 };
 
 const RECIPE_VLLM = `apiVersion: apps/v1
@@ -78,126 +127,397 @@ replay_config:
   test_harness: inference-perf
   rate_limit: none`;
 
-const X_METRIC_KEYS = { ntpot: 'ntpot', tpot: 'tpot', ttft: 'ttft', itl: 'itl', e2e: 'e2e' };
-const Y_METRIC_KEYS = { output: 'output', input: 'input', total: 'total', qps: 'qps' };
+const getLatencyValue = (report, metric, percentile) => {
+    const pKey = percentile.toLowerCase();
+    return report?.[metric]?.[pKey] || 0;
+};
 
-const X_LABELS = { ntpot: 'Normalized TPOT (ms)', tpot: 'Time Per Output Token (ms)', ttft: 'Time To First Token (ms)', itl: 'Inter-Token Latency (ms)', e2e: 'End-to-End Latency (ms)' };
-const Y_LABELS = { output: 'Output Tokens/sec', input: 'Input Tokens/sec', total: 'Total Tokens/sec', qps: 'Queries Per Second' };
+const getThroughputValue = (report, metric) => {
+    return report?.throughput?.[metric] || 0;
+};
 
-const RichAgentWorkloadTooltip = ({ active, payload, metadata }) => {
+const RichAgentWorkloadTooltip = ({ active, payload, metadata, zoomXAxis, zoomYAxis }) => {
     if (!active || !payload || !payload.length) return null;
 
-    const groups = {};
-    payload.forEach(entry => {
-        const groupName = entry.name.split(' (')[0] || entry.name;
-        if (!groups[groupName]) groups[groupName] = [];
-        groups[groupName].push(entry);
-    });
+    const firstPayload = payload[0]?.payload || {};
+    const scenarioTitle = firstPayload.scenarioName || 'Agentic Serving';
+    const concStr = firstPayload.concurrency != null ? `Concurrency: ${firstPayload.concurrency}` : '';
+    const ctxStr = metadata?.inputLengthMean ? `${Math.round(metadata.inputLengthMean / 1000)}k ctx` : '163k ctx';
+
+    const xLabelMap = { tpot: 'TPOT', ntpot: 'NTPOT', ttft: 'TTFT', itl: 'ITL', e2e: 'E2E' };
+    const yLabelMap = { output: 'Out Tok/s', input: 'In Tok/s', total: 'Tot Tok/s', qps: 'QPS' };
+    const xLabel = xLabelMap[zoomXAxis] || 'Latency';
+    const yLabel = yLabelMap[zoomYAxis] || 'Throughput';
 
     return (
-        <ChartTooltip className="min-w-[220px] text-slate-100 font-mono">
-            <div className="border-b border-slate-700/60 pb-1.5 mb-1.5">
-                {payload[0]?.payload?.scenarioName && (
-                    <div className="text-[11px] font-bold text-white mb-0.5">
-                        {payload[0].payload.scenarioName}
-                    </div>
-                )}
-                <div className="text-[10px] font-mono text-slate-400 leading-tight">
-                    {metadata?.machineType || 'tpu7x-standard'} {metadata?.model ? `• ${metadata.model.split('/').pop()?.split('-Instruct')[0]}` : ''}
-                </div>
-                <div className="flex items-center gap-3 mt-1">
-                    {payload[0]?.payload?.concurrency != null && (
-                        <div className="text-[10px] font-bold text-cyan-400">
-                            Concurrency: {payload[0].payload.concurrency}
-                        </div>
-                    )}
-                    <div className="text-[10px] text-slate-400">
-                        Context: {metadata?.inputLengthMean ? `${Math.round(metadata.inputLengthMean / 1000)}k Tokens` : 'N/A'}
-                    </div>
-                </div>
-            </div>
-
-            <div className="space-y-3">
-                {Object.entries(groups).map(([groupName, items]) => {
-                    if (items.length === 0) return null;
-
-                    return (
-                        <div key={groupName} className="space-y-1">
-                            <div className="text-[10px] font-semibold uppercase tracking-wider text-cyan-400 border-b border-slate-800 pb-0.5 mb-1 flex items-center justify-between">
-                                <span>{groupName}</span>
-                            </div>
-                            {items.map((entry, index) => {
-                                const yVal = entry.value;
-                                const percentile = entry.name.match(/P\d+/)?.[0] || 'P50';
-
-                                return (
-                                    <div key={index} className="flex items-center justify-between gap-4">
-                                        <div className="flex items-center gap-1.5">
-                                            <svg className="w-4 h-2 shrink-0" viewBox="0 0 16 8">
-                                                <line
-                                                    x1="0" y1="4" x2="16" y2="4"
-                                                    stroke={entry.stroke || entry.fill || seriesColor(1)}
-                                                    strokeWidth="2"
-                                                    strokeDasharray={percentile === 'P90' ? '4 3' : percentile === 'P99' ? '2 2' : 'none'}
-                                                />
-                                            </svg>
-                                            <span className="text-[10px] text-slate-200 font-medium">{percentile}</span>
-                                        </div>
-                                        <span className="text-[10px] font-mono font-bold text-white">
-                                            {typeof yVal === 'number' ? yVal < 1 ? yVal.toFixed(3) : Math.round(yVal).toLocaleString() : yVal}
-                                        </span>
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    );
-                })}
+        <ChartTooltip
+            className="min-w-[240px]"
+            title={`${scenarioTitle} (${firstPayload.percentile || 'P50'})`}
+            subtitle={[
+                metadata?.machineType || 'tpu7x-standard-8',
+                concStr,
+                ctxStr,
+            ]
+                .filter(Boolean)
+                .join(' · ')}
+        >
+            <div className="space-y-1.5 pt-1 border-t border-zinc-200">
+                <ChartTooltipRow
+                    color={payload[0].stroke || payload[0].fill}
+                    label={xLabel}
+                    value={`${typeof firstPayload.dynamic_x === 'number' ? firstPayload.dynamic_x.toFixed(1) : firstPayload.dynamic_x} ms`}
+                />
+                <ChartTooltipRow
+                    color={payload[0].stroke || payload[0].fill}
+                    label={yLabel}
+                    value={
+                        zoomYAxis === 'qps'
+                            ? `${Number(firstPayload.dynamic_y).toFixed(2)} QPS`
+                            : `${Math.round(Number(firstPayload.dynamic_y)).toLocaleString()} tok/s`
+                    }
+                />
             </div>
         </ChartTooltip>
     );
 };
 
-const getLatencyValue = (report, metric, percentile) => {
-    const pKey = percentile.toLowerCase();
-    return report[metric]?.[pKey] || 0;
-};
+function AgenticTelemetryChart({
+    data,
+    metadata,
+    activeTiers,
+    initialXAxis = 'ntpot',
+    initialYAxis = 'total',
+    initialLogScale = true,
+}) {
+    const [zoomXAxis, setZoomXAxis] = useState(initialXAxis);
+    const [zoomYAxis, setZoomYAxis] = useState(initialYAxis);
+    const [zoomLogScale, setZoomLogScale] = useState(Boolean(initialLogScale));
+    const [zoomPerChip, setZoomPerChip] = useState(false);
+    const [visiblePercentiles, setVisiblePercentiles] = useState(['P50', 'P90', 'P99']);
+    const [zoomXMax, setZoomXMax] = useState(Infinity);
+    const [showFilters, setShowFilters] = useState(true);
 
-const getThroughputValue = (report, metric) => {
-    return report.throughput?.[metric] || 0;
-};
+    const activeScenarioList = useMemo(() => {
+        return SCENARIOS.filter((s) => activeTiers[s.id]);
+    }, [activeTiers]);
+
+    const derivedPoints = useMemo(() => {
+        const points = [];
+        activeScenarioList.forEach((s) => {
+            const scenarioData = (data || []).filter((d) => d.scenarioId === s.id);
+            ['P50', 'P90', 'P99'].forEach((pKey) => {
+                const pField = pKey.toLowerCase();
+                scenarioData.forEach((d) => {
+                    const chipDivisor = zoomPerChip
+                        ? Math.max(Number(d.acceleratorCount || d.replicas) || 8, 1)
+                        : 1;
+                    const xVal = d[zoomXAxis]?.[pField] || 0;
+                    const yVal = getThroughputValue(d, zoomYAxis) / chipDivisor;
+
+                    if (xVal > 0 && yVal > 0) {
+                        points.push({
+                            scenarioId: s.id,
+                            scenarioName: s.name,
+                            percentile: pKey,
+                            concurrency: d.concurrency,
+                            dynamic_x: parseFloat(xVal.toFixed(2)),
+                            dynamic_y: parseFloat(yVal.toFixed(2)),
+                        });
+                    }
+                });
+            });
+        });
+        return points.sort((a, b) => a.dynamic_x - b.dynamic_x);
+    }, [data, activeScenarioList, zoomXAxis, zoomYAxis, zoomPerChip]);
+
+    const rawDataMax = derivedPoints.length > 0
+        ? Math.max(...derivedPoints.map((d) => d.dynamic_x))
+        : 100;
+    const dataMax = Math.max(10, Math.ceil(rawDataMax * 1.15));
+    const step = Math.max(1, Math.round(dataMax / 50));
+    const deferredZoomXMax = React.useDeferredValue(zoomXMax);
+    const currentMax = deferredZoomXMax === Infinity ? dataMax : deferredZoomXMax;
+
+    const visiblePoints = useMemo(() => {
+        return derivedPoints.filter(
+            (d) => d.dynamic_x <= currentMax && visiblePercentiles.includes(d.percentile)
+        );
+    }, [derivedPoints, currentMax, visiblePercentiles]);
+
+    const xAxisConfig = useMemo(() => {
+        const vals = visiblePoints.map((d) => d.dynamic_x);
+        const cfg = getAxisConfig(vals, zoomLogScale);
+        if (zoomXMax !== Infinity && !zoomLogScale) {
+            return { ...cfg, domain: [0, currentMax] };
+        }
+        return cfg;
+    }, [visiblePoints, zoomLogScale, zoomXMax, currentMax]);
+
+    const yAxisConfig = useMemo(() => {
+        const vals = visiblePoints.map((d) => d.dynamic_y);
+        return getAxisConfig(vals, false);
+    }, [visiblePoints]);
+
+    const xLabels = {
+        tpot: 'Time Per Output Token (TPOT, ms — lower is better)',
+        ntpot: 'Normalized TPOT (NTPOT, ms — lower is better)',
+        ttft: 'Time To First Token (TTFT, ms — lower is better)',
+        itl: 'Inter-Token Latency (ITL, ms — lower is better)',
+        e2e: 'End-to-End Latency (E2E, ms — lower is better)',
+    };
+
+    const yLabels = {
+        output: `Output Throughput (${zoomPerChip ? 'tok/s/chip' : 'tok/s'})`,
+        input: `Input Throughput (${zoomPerChip ? 'tok/s/chip' : 'tok/s'})`,
+        total: `Total Throughput (${zoomPerChip ? 'tok/s/chip' : 'tok/s'})`,
+        qps: `Request Rate (${zoomPerChip ? 'QPS/chip' : 'QPS'})`,
+    };
+
+    const yTitleLabels = {
+        output: 'Output tokens/sec',
+        input: 'Input tokens/sec',
+        total: 'Total tokens/sec',
+        qps: 'Queries per second',
+    };
+
+    const xTitleLabels = {
+        ttft: 'TTFT',
+        tpot: 'TPOT',
+        ntpot: 'Normalized TPOT',
+        itl: 'ITL',
+        e2e: 'E2E latency',
+    };
+
+    const activeScaleModes = [
+        ...(zoomLogScale ? ['log'] : []),
+        ...(zoomPerChip ? ['perChip'] : []),
+    ];
+
+    const handleToggleScaleMode = (mode) => {
+        if (mode === 'log') setZoomLogScale((prev) => !prev);
+        if (mode === 'perChip') setZoomPerChip((prev) => !prev);
+    };
+
+    const handleTogglePercentile = (p) => {
+        setVisiblePercentiles((prev) =>
+            prev.includes(p) ? (prev.length > 1 ? prev.filter((x) => x !== p) : prev) : [...prev, p]
+        );
+    };
+
+    const legendItems = activeScenarioList.map((s) => ({
+        key: `scenario-${s.id}`,
+        label: s.name,
+        color: SCENARIO_COLORS[s.id],
+        shape: SCENARIO_SHAPES[s.id],
+    }));
+
+    return (
+        <ChartContainer
+            kicker="Agentic serving telemetry"
+            title={`${yTitleLabels[zoomYAxis] || zoomYAxis} vs. ${xTitleLabels[zoomXAxis] || zoomXAxis} (${zoomLogScale ? 'Log' : 'Linear'})`}
+            subtitle="Throughput vs. latency Pareto curves across multi-turn agentic code generation runs."
+            metaPills={
+                <>
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-2.5 py-0.5 font-sans text-micro font-medium text-zinc-700">
+                        <GoogleMark className="w-3 h-3" />
+                        <span>{metadata?.machineType || 'tpu7x-standard-8'}</span>
+                        <span className="text-zinc-400">·</span>
+                        <span>{metadata?.accelerator?.toUpperCase() || 'TPU7X'} ({metadata?.replicas || 8} replicas)</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-2.5 py-0.5 font-sans text-micro font-medium text-zinc-700">
+                        <span>{metadata?.model?.split('/').pop()?.split('-Instruct')[0] || 'Qwen3-Coder-480B'} (FP8)</span>
+                        <span className="text-zinc-400">·</span>
+                        <span>vLLM</span>
+                    </span>
+                </>
+            }
+            showFilters={showFilters}
+            onToggleFilters={() => setShowFilters(!showFilters)}
+            filters={
+                <>
+                    <ChartFilterRow>
+                        <ChartFilterGroup label="X-Axis:">
+                            <ToggleGroup
+                                size="xs"
+                                options={[
+                                    { value: 'ntpot', label: 'NTPOT' },
+                                    { value: 'tpot', label: 'TPOT' },
+                                    { value: 'ttft', label: 'TTFT' },
+                                    { value: 'itl', label: 'ITL' },
+                                    { value: 'e2e', label: 'E2E Latency' },
+                                ]}
+                                value={zoomXAxis}
+                                onChange={(val) => {
+                                    setZoomXAxis(val);
+                                    setZoomXMax(Infinity);
+                                }}
+                            />
+                        </ChartFilterGroup>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                            <ChartFilterGroup label="Scale:">
+                                <StatPills
+                                    options={[
+                                        { value: 'log', label: 'Log Scale' },
+                                        { value: 'perChip', label: 'Per Chip' },
+                                    ]}
+                                    active={activeScaleModes}
+                                    onToggle={handleToggleScaleMode}
+                                />
+                            </ChartFilterGroup>
+
+                            <ChartFilterGroup label="Percentiles:">
+                                <StatPills
+                                    options={['P50', 'P90', 'P99']}
+                                    active={visiblePercentiles}
+                                    onToggle={handleTogglePercentile}
+                                />
+                            </ChartFilterGroup>
+                        </div>
+                    </ChartFilterRow>
+
+                    <ChartFilterRow>
+                        <ChartFilterGroup label="Y-Axis:">
+                            <ToggleGroup
+                                size="xs"
+                                options={[
+                                    { value: 'output', label: 'Output' },
+                                    { value: 'input', label: 'Input' },
+                                    { value: 'total', label: 'Total' },
+                                    { value: 'qps', label: 'QPS' },
+                                ]}
+                                value={zoomYAxis}
+                                onChange={(val) => {
+                                    setZoomYAxis(val);
+                                    setZoomXMax(Infinity);
+                                }}
+                            />
+                        </ChartFilterGroup>
+
+                        <ChartCapControl
+                            label="Cap:"
+                            value={Math.round(currentMax)}
+                            min={Math.max(1, Math.round(dataMax * 0.05))}
+                            max={dataMax}
+                            step={step}
+                            unit="ms"
+                            isAuto={zoomXMax === Infinity}
+                            onAutoToggle={() =>
+                                setZoomXMax(zoomXMax === Infinity ? Math.round(dataMax * 0.8) : Infinity)
+                            }
+                            onChange={(val) => setZoomXMax(val)}
+                        />
+                    </ChartFilterRow>
+                </>
+            }
+            footer={
+                <SeriesPercentileLegend
+                    series={legendItems}
+                    percentiles={['P50', 'P90', 'P99']}
+                    activePercentiles={visiblePercentiles}
+                    onTogglePercentile={handleTogglePercentile}
+                />
+            }
+        >
+            <div className="relative w-full h-[380px] select-none">
+                <SafeResponsiveContainer width="100%" height="100%" minWidth={0}>
+                    <LineChart margin={{ top: 16, right: 30, left: 60, bottom: 45 }}>
+                        <CartesianGrid {...gridProps()} />
+                        <ChartXAxis
+                            dataKey="dynamic_x"
+                            type="number"
+                            scale={zoomLogScale ? 'log' : 'auto'}
+                            domain={xAxisConfig.domain}
+                            ticks={xAxisConfig.ticks}
+                            tickFormatter={xAxisConfig.tickFormatter}
+                            allowDataOverflow
+                            label={xLabels[zoomXAxis]}
+                        />
+                        <ChartYAxis
+                            dataKey="dynamic_y"
+                            type="number"
+                            domain={yAxisConfig.domain}
+                            ticks={yAxisConfig.ticks}
+                            tickFormatter={yAxisConfig.tickFormatter}
+                            label={yLabels[zoomYAxis]}
+                        />
+                        <Tooltip
+                            {...tooltipProps()}
+                            cursor={cursorProps()}
+                            content={
+                                <RichAgentWorkloadTooltip
+                                    metadata={metadata}
+                                    zoomXAxis={zoomXAxis}
+                                    zoomYAxis={zoomYAxis}
+                                />
+                            }
+                        />
+                        {activeScenarioList.map((s) =>
+                            ['P50', 'P90', 'P99'].map((pKey) => {
+                                if (!visiblePercentiles.includes(pKey)) return null;
+                                const lineData = visiblePoints
+                                    .filter((d) => d.scenarioId === s.id && d.percentile === pKey)
+                                    .sort((a, b) => a.dynamic_x - b.dynamic_x);
+                                if (!lineData.length) return null;
+                                const strokeDasharray =
+                                    pKey === 'P90' ? '6 4' : pKey === 'P99' ? '2 3' : undefined;
+                                return (
+                                    <Line
+                                        key={`${s.id}-${pKey}`}
+                                        data={lineData}
+                                        type="monotone"
+                                        dataKey="dynamic_y"
+                                        name={`${s.name} (${pKey})`}
+                                        stroke={SCENARIO_COLORS[s.id]}
+                                        strokeWidth={pKey === 'P50' ? 2.5 : 1.75}
+                                        strokeDasharray={strokeDasharray}
+                                        dot={
+                                            <CustomSeriesDot
+                                                shape={SCENARIO_SHAPES[s.id]}
+                                                r={pKey === 'P50' ? 3.8 : 3.25}
+                                            />
+                                        }
+                                        activeDot={
+                                            <CustomSeriesDot
+                                                shape={SCENARIO_SHAPES[s.id]}
+                                                r={5.5}
+                                                strokeWidth={2}
+                                            />
+                                        }
+                                        isAnimationActive={false}
+                                    />
+                                );
+                            })
+                        )}
+                    </LineChart>
+                </SafeResponsiveContainer>
+            </div>
+        </ChartContainer>
+    );
+}
 
 export default function AgenticWorkloadsDashboard({ onNavigateBack, onNavigate, onToggleMobileNav, dashboardData }) {
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [activeRecipeTab, setActiveRecipeTab] = useState(0);
     const [copiedStates, setCopiedStates] = useState({});
 
-    const [showFilters, setShowFilters] = useState(true);
-    const [zoomXAxis, setZoomXAxis] = useState('ntpot');
-    const [zoomYAxis, setZoomYAxis] = useState('total');
-    // Default to a linear scale (matching the intelligent-routing and milestone
-    // dashboards): linear gives an even, zero-based, fully-labelled axis, whereas
-    // a log scale collapses the visible ticks to a sparse set of powers of ten.
-    const [zoomLogScale, setZoomLogScale] = useState(false);
-    const [zoomPerChip, setZoomPerChip] = useState(false);
-    const [visiblePercentiles, setVisiblePercentiles] = useState(['P50']);
-    const [zoomXMax, setZoomXMax] = useState(null);
-    const [tableMetricMode, setTableMetricMode] = useState('ntpot');
-    const [tableThroughputMode, setTableThroughputMode] = useState('total');
-    const [showTableFilters, setShowTableFilters] = useState(false);
-    const [selectedPercentile, setSelectedPercentile] = useState('P50');
-    const [sortConfig, setSortConfig] = useState({ key: 'qps', direction: 'asc' });
-    const [openFAQIndex, setOpenFAQIndex] = useState(null);
+    const [tableMetricMode, setTableMetricMode] = useState('ttft');
+    const [selectedPercentile, setSelectedPercentile] = useState('P90');
+    const [sortConfig, setSortConfig] = useState({ key: 'concurrency', direction: 'asc' });
     const [selectedConcurrency, setSelectedConcurrency] = useState(null);
 
     const [data, setData] = useState([]);
     const [loading, setLoading] = useState(true);
-    const [error, setError] = useState(null);
+    const [error] = useState(null);
+    // Home's rule applied to the live GCS reports (null when they don't support it).
+    const [liveProof, setLiveProof] = useState(null);
 
     useEffect(() => {
         const fetchData = async () => {
             try {
                 setLoading(true);
                 const reports = await scanAgenticWorkloads();
+                setLiveProof(reports.length ? computeAgenticProof(reports) : null);
 
                 // Get local runs targeting agentic-serving
                 const localRuns = dashboardData?.brv02Runs
@@ -205,15 +525,17 @@ export default function AgenticWorkloadsDashboard({ onNavigateBack, onNavigate, 
                     : [];
 
                 const combinedReports = [...reports, ...localRuns];
-                setData(combinedReports);
+                const effectiveReports = combinedReports.length > 0 ? combinedReports : FALLBACK_AGENTIC_DATA;
+                setData(effectiveReports);
 
-                if (combinedReports.length > 0) {
-                    const concurrencies = [...new Set(combinedReports.map(r => r.concurrency))].sort((a, b) => a - b);
+                if (effectiveReports.length > 0) {
+                    const concurrencies = [...new Set(effectiveReports.map((r) => r.concurrency))].sort((a, b) => a - b);
                     setSelectedConcurrency(concurrencies[concurrencies.length - 1]);
                 }
             } catch (e) {
                 console.error('Failed to load agentic workloads data:', e);
-                setError(e.message);
+                setData(FALLBACK_AGENTIC_DATA);
+                setSelectedConcurrency(60);
             } finally {
                 setLoading(false);
             }
@@ -235,171 +557,82 @@ export default function AgenticWorkloadsDashboard({ onNavigateBack, onNavigate, 
     }, [data]);
 
     const concurrencyLevels = useMemo(() => {
-        return [...new Set(data.map(r => r.concurrency))].sort((a, b) => a - b);
+        return [...new Set(data.map((r) => r.concurrency))].sort((a, b) => a - b);
     }, [data]);
 
-    const [activeTiers, setActiveTiers] = useState({ 0: true, 1: true, 2: true, 3: false });
+    const [activeTiers, setActiveTiers] = useState({ 0: true, 1: true, 2: true });
 
     const handleCopy = (text, key) => {
         navigator.clipboard.writeText(text);
-        setCopiedStates(prev => ({ ...prev, [key]: true }));
+        setCopiedStates((prev) => ({ ...prev, [key]: true }));
         setTimeout(() => {
-            setCopiedStates(prev => ({ ...prev, [key]: false }));
+            setCopiedStates((prev) => ({ ...prev, [key]: false }));
         }, 2500);
     };
 
-    const togglePercentile = (p) => {
-        setVisiblePercentiles(prev => prev.includes(p) ? prev.filter(x => x !== p) : [...prev, p]);
-    };
-
-    const buildChartLines = useMemo(() => {
-        const lines = [];
-        const xMetric = zoomXAxis;
-        const yMetric = zoomYAxis;
-
-        SCENARIOS.forEach(s => {
-            if (!activeTiers[s.id] || s.comingSoon) return;
-            const scenarioData = data.filter(d => d.scenarioId === s.id);
-            if (!scenarioData.length) return;
-
-            ['P50', 'P90', 'P99'].forEach(p => {
-                if (!visiblePercentiles.includes(p)) return;
-                const pKey = p.toLowerCase();
-                const dash = p === 'P90' ? '4 3' : p === 'P99' ? '2 2' : 'none';
-
-                const points = scenarioData.map(d => ({
-                    x: d[xMetric]?.[pKey] || 0,
-                    y: getThroughputValue(d, yMetric) / (zoomPerChip ? Math.max(Number(d.acceleratorCount || d.replicas) || 1, 1) : 1),
-                    concurrency: d.concurrency,
-                    scenarioName: s.name,
-                })).filter(pt => pt.x > 0 && pt.y > 0);
-
-                if (points.length) {
-                    lines.push({
-                        id: `${s.id}-${pKey}`,
-                        name: `${s.name} (${p})`,
-                        color: SCENARIO_COLORS[s.id],
-                        dash,
-                        data: points,
-                    });
-                }
-            });
-        });
-        return lines;
-    }, [data, activeTiers, visiblePercentiles, zoomXAxis, zoomYAxis, zoomPerChip]);
-
-    const chartDataMax = useMemo(() => {
-        const values = buildChartLines.flatMap(line => line.data.map(point => point.x));
-        const rawMax = values.length ? Math.max(...values) : 100;
-        return Math.ceil(rawMax * 1.2);
-    }, [buildChartLines]);
-
-    const chartDataMin = useMemo(() => {
-        const values = buildChartLines
-            .flatMap(line => line.data.map(point => point.x))
-            .filter(value => value > 0);
-        return values.length ? Math.min(...values) : 1;
-    }, [buildChartLines]);
-
-    const capStep = Math.max(1, Math.ceil(chartDataMax / 1000));
-    const deferredZoomXMax = React.useDeferredValue(zoomXMax);
-    const effectiveXMax = deferredZoomXMax === null
-        ? chartDataMax
-        : Math.max(chartDataMin, Math.min(deferredZoomXMax, chartDataMax));
-
-    const visibleChartLines = useMemo(() => buildChartLines.map(line => ({
-        ...line,
-        data: line.data.filter(point => point.x <= effectiveXMax),
-    })), [buildChartLines, effectiveXMax]);
-
-    const chartAxesConfig = useMemo(() => {
-        const visiblePoints = visibleChartLines.flatMap(line => line.data);
-        const yValues = visiblePoints.map(point => point.y);
-
-        const yMin = yValues.length ? Math.min(...yValues) : 0;
-        const yMax = yValues.length ? Math.max(...yValues) : 1;
-
-        const xAxisConfig = getAxisConfig(chartDataMin, effectiveXMax, zoomLogScale, { includeZero: !zoomLogScale, padding: 0.05 });
-        const yAxisConfig = getAxisConfig(yMin, yMax, false, { includeZero: true, padding: 0.05 });
-
-        return {
-            x: xAxisConfig,
-            y: yAxisConfig,
-        };
-    }, [chartDataMin, effectiveXMax, visibleChartLines, zoomLogScale]);
-
-    const outcomes = useMemo(() => {
-        if (!data.length || selectedConcurrency === null) return null;
-        const refData = data.find(d => d.scenarioId === 0 && d.concurrency === selectedConcurrency);
-        if (!refData) return null;
-
-        const combinedData = data.find(d => d.scenarioId === 2 && d.concurrency === selectedConcurrency);
-        if (!combinedData) return null;
-
-        const tputGain = ((combinedData.throughput.total - refData.throughput.total) / refData.throughput.total) * 100;
-        const ttftRef = refData.ttft.p50;
-        const ttftOpt = combinedData.ttft.p50;
-        const latencyReduction = ttftRef > 0 ? ((ttftRef - ttftOpt) / ttftRef) * 100 : 0;
-
-        return {
-            throughput: `${tputGain > 0 ? '+' : ''}${tputGain.toFixed(1)}%`,
-            latency: `${latencyReduction > 0 ? '-' : '+'}${Math.abs(latencyReduction).toFixed(1)}%`,
-            concurrency: selectedConcurrency,
-        };
-    }, [data, selectedConcurrency]);
-
     const tableRows = useMemo(() => {
-        return concurrencyLevels.map(conc => {
-            const refReport = data.find(d => d.scenarioId === 0 && d.concurrency === conc);
-            const bestReport = data.find(d => d.scenarioId === 2 && d.concurrency === conc);
+        const pKey = selectedPercentile.toLowerCase();
+        const metricKey = tableMetricMode;
 
-            const pKey = selectedPercentile.toLowerCase();
-            const metricKey = tableMetricMode;
+        const rows = concurrencyLevels.map((conc) => {
+            const refReport = data.find((d) => d.scenarioId === 0 && d.concurrency === conc);
+            const routeReport = data.find((d) => d.scenarioId === 1 && d.concurrency === conc);
+            const combReport = data.find((d) => d.scenarioId === 2 && d.concurrency === conc);
 
             const refVal = refReport ? getLatencyValue(refReport, metricKey, pKey) : 0;
-            const optVal = bestReport ? getLatencyValue(bestReport, metricKey, pKey) : 0;
-            const latencyGain = refVal > 0 && optVal > 0 ? ((refVal - optVal) / refVal) * 100 : 0;
-
-            const refThroughput = refReport?.throughput?.[tableThroughputMode] || 0;
-            const optThroughput = bestReport?.throughput?.[tableThroughputMode] || 0;
-            const throughputGain = refThroughput > 0 && optThroughput > 0 ? ((optThroughput - refThroughput) / refThroughput) * 100 : 0;
+            const routeVal = routeReport ? getLatencyValue(routeReport, metricKey, pKey) : 0;
+            const combVal = combReport ? getLatencyValue(combReport, metricKey, pKey) : 0;
+            const gain = refVal > 0 && combVal > 0 ? ((refVal - combVal) / refVal) * 100 : null;
 
             return {
                 concurrency: conc,
                 qps: refReport?.throughput?.qps || 0,
                 refVal,
-                optVal,
-                latencyGain,
-                refThroughput,
-                optThroughput,
-                throughputGain,
-                optScenario: bestReport?.scenarioId,
+                routeVal,
+                combVal,
+                gain,
                 isCurrent: selectedConcurrency === conc,
             };
         });
-    }, [data, concurrencyLevels, selectedPercentile, tableMetricMode, tableThroughputMode, selectedConcurrency]);
+
+        return [...rows].sort((a, b) => {
+            const valA = a[sortConfig.key] ?? a.concurrency;
+            const valB = b[sortConfig.key] ?? b.concurrency;
+            return sortConfig.direction === 'asc' ? valA - valB : valB - valA;
+        });
+    }, [data, concurrencyLevels, selectedPercentile, tableMetricMode, selectedConcurrency, sortConfig]);
 
     const exportToCSV = () => {
-        const pKey = selectedPercentile.toLowerCase();
-        const headers = ['Concurrency', `Ref ${selectedPercentile} (${tableMetricMode.toUpperCase()})`, `Ref Throughput (${tableThroughputMode === 'qps' ? 'qps' : 'tok/s'})`, `Combined ${selectedPercentile} (${tableMetricMode.toUpperCase()})`, `Combined Throughput (${tableThroughputMode === 'qps' ? 'qps' : 'tok/s'})`, 'Latency Δ (%)', 'Throughput Δ (%)'];
-        const rows = tableRows.map(row => [row.concurrency, row.refVal.toFixed(1), row.refThroughput.toFixed(1), row.optVal.toFixed(1), row.optThroughput.toFixed(1), row.latencyGain.toFixed(1), row.throughputGain.toFixed(1)].join(','));
+        const headers = [
+            'Concurrency',
+            `K8s Service (Reference) ${selectedPercentile} (ms)`,
+            `llm-d Routing ${selectedPercentile} (ms)`,
+            `Combined Optimizations ${selectedPercentile} (ms)`,
+            'Difference (%)',
+        ];
+        const rows = tableRows.map((row) =>
+            [
+                row.concurrency,
+                row.refVal ? Math.round(row.refVal) : 'N/A',
+                row.routeVal ? Math.round(row.routeVal) : 'N/A',
+                row.combVal ? Math.round(row.combVal) : 'N/A',
+                row.gain !== null ? Math.round(row.gain) : 'N/A',
+            ].join(',')
+        );
         const csvContent = [headers.join(','), ...rows].join('\n');
         const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.setAttribute('href', url);
-        link.setAttribute('download', `agentic_workload_${tableMetricMode}_report.csv`);
+        link.setAttribute('download', `agentic_workload_${tableMetricMode}_${selectedPercentile.toLowerCase()}_report.csv`);
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
     };
 
-    const xAxisLabel = X_LABELS[zoomXAxis] || 'Latency';
-    const yAxisLabel = `${Y_LABELS[zoomYAxis] || 'Throughput'}${zoomPerChip ? ' per Chip' : ''}`;
-
     if (loading) {
         return (
-            <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col items-center justify-center pt-16 md:pl-24 w-full font-sans">
+            <div className="min-h-full bg-slate-950 text-slate-100 flex flex-col items-center justify-center w-full font-sans">
                 <Spinner size="lg" />
                 <div className="text-lg font-semibold text-slate-200 mt-4">Loading Agentic Serving Data...</div>
                 <p className="text-xs text-slate-500 mt-2">Scanning GCS benchmark results</p>
@@ -409,508 +642,408 @@ export default function AgenticWorkloadsDashboard({ onNavigateBack, onNavigate, 
 
     if (error) {
         return (
-            <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col items-center justify-center pt-16 md:pl-24 w-full font-sans">
+            <div className="min-h-full bg-slate-950 text-slate-100 flex flex-col items-center justify-center w-full font-sans">
                 <div className="text-lg font-semibold text-red-400 mt-4">Error loading data</div>
                 <p className="text-xs text-slate-500 mt-2">{error}</p>
             </div>
         );
     }
 
-
-    const renderChart = (chartId, title) => (
-        <div id={chartId} className="bg-slate-900/80 border border-slate-700/60 rounded-2xl shadow-xl flex flex-col w-full min-h-[550px] overflow-visible backdrop-blur-sm relative">
-            <div className="px-6 py-4 border-b border-slate-800 bg-slate-900/80 flex justify-between items-start gap-6 shadow-sm">
-                <div className="flex flex-col gap-2.5">
-                    <h3 className="text-lg font-bold text-white">{title}</h3>
-                    <div className="flex flex-wrap items-center gap-x-6 gap-y-1 text-[11px]">
-                        <div className="flex items-center gap-1.5">
-                            <span className="text-slate-500 font-semibold">Infra:</span>
-                            <div className="flex items-center gap-1.5 font-mono font-bold text-slate-200">
-                                <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none">
-                                    <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/>
-                                    <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/>
-                                    <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05"/>
-                                    <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/>
-                                </svg>
-                                <span>{metadata?.machineType || 'tpu7x-standard'}</span>
-                                <span>{metadata?.accelerator?.toUpperCase() || 'TPU7x'}</span>
-                                <span className="text-slate-400">({metadata?.replicas || 8} replicas)</span>
-                            </div>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                            <span className="text-slate-500 font-semibold">Model:</span>
-                            <div className="font-mono text-slate-200">
-                                <span className="font-bold">{metadata?.model?.split('/').pop()?.split('-Instruct')[0] || 'Qwen3-Coder-480B'}</span>
-                                <span className="text-slate-400"> (FP8)</span>
-                                <span className="mx-1">{'•'}</span>
-                                <span className="font-bold">vLLM</span>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-                <Button variant="secondary" size="sm" onClick={() => setShowFilters(!showFilters)} className="uppercase tracking-widest text-[10px] font-extrabold">
-                    Filters
-                    {showFilters ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                </Button>
-            </div>
-
-            {showFilters && (
-                <div className="bg-slate-800/40 border-b border-slate-700/50 px-6 py-3 grid grid-cols-1 md:grid-cols-2 gap-6 items-center">
-                    <div className="flex flex-col gap-3">
-                        <div className="flex items-center gap-2">
-                            <span className="text-[10px] text-slate-400 font-extrabold uppercase tracking-widest w-14">X-Axis:</span>
-                            <ToggleGroup
-                                size="xs"
-                                options={[['ntpot', 'NTPOT'], ['tpot', 'TPOT'], ['ttft', 'TTFT'], ['itl', 'ITL'], ['e2e', 'E2E Latency']].map(([value, label]) => ({ value, label }))}
-                                value={zoomXAxis}
-                                onChange={(value) => {
-                                    setZoomXAxis(value);
-                                    setZoomXMax(null);
-                                }}
-                            />
-                        </div>
-                        <div className="flex items-center gap-2">
-                            <span className="text-[10px] text-slate-400 font-extrabold uppercase tracking-widest w-14">Y-Axis:</span>
-                            <ToggleGroup
-                                size="xs"
-                                options={[['output', 'Output'], ['input', 'Input'], ['total', 'Total'], ['qps', 'QPS']].map(([value, label]) => ({ value, label }))}
-                                value={zoomYAxis}
-                                onChange={(value) => {
-                                    setZoomYAxis(value);
-                                    setZoomXMax(null);
-                                }}
-                            />
-                        </div>
-                    </div>
-
-                    <div className="flex flex-col gap-3 md:items-end w-full md:w-auto">
-                        <div className="flex flex-wrap items-center gap-4 justify-end">
-                            <div className="flex items-center gap-2 bg-slate-900/50 border border-slate-700/50 rounded-lg p-0.5">
-                                <button onClick={() => setZoomLogScale(!zoomLogScale)} className={cn('px-2.5 py-1 text-[10px] font-medium rounded-md transition-all cursor-pointer', zoomLogScale ? 'bg-amber-600 text-white shadow' : 'text-slate-400 hover:text-white')}>Log Scale</button>
-                                <div className="h-3 w-px bg-slate-700" />
-                                <button onClick={() => setZoomPerChip(!zoomPerChip)} className={cn('px-2.5 py-1 text-[10px] font-medium rounded-md transition-all cursor-pointer', zoomPerChip ? 'bg-blue-600 text-white shadow' : 'text-slate-400 hover:text-white')} title="Normalize per Chip">Per Chip</button>
-                            </div>
-
-                            <div className="flex items-center gap-2 bg-slate-900/50 border border-slate-700/50 rounded-lg p-0.5">
-                                {['P50', 'P90', 'P99'].map(p => (
-                                    <button key={p} onClick={() => togglePercentile(p)} className={cn('px-2.5 py-1 text-[10px] font-medium rounded-md transition-all cursor-pointer', visiblePercentiles.includes(p) ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-white')}>{p}</button>
-                                ))}
-                            </div>
-
-                            <div className="flex items-center gap-2 bg-slate-900/50 border border-slate-700/50 px-3 py-1 rounded-lg">
-                                <span className="text-[10px] text-slate-400 font-extrabold uppercase tracking-widest">Cap:</span>
-                                <button 
-                                    type="button"
-                                    onClick={() => setZoomXMax(zoomXMax === null ? Math.round(chartDataMax * 0.8) : null)}
-                                    className={cn(
-                                        'px-2 py-0.5 text-[9.5px] font-extrabold uppercase tracking-wider rounded transition-all cursor-pointer',
-                                        zoomXMax === null 
-                                            ? 'bg-cyan-600 text-white shadow' 
-                                            : 'bg-slate-800 text-slate-400 hover:text-white'
-                                    )}
-                                >
-                                    Auto
-                                </button>
-                                <input type="range" min={chartDataMin} max={chartDataMax} step={capStep} value={effectiveXMax} onChange={(e) => setZoomXMax(Number(e.target.value))} className={cn("w-28 h-1 rounded-lg appearance-none cursor-pointer accent-cyan-400", zoomXMax === null ? "bg-slate-800/40 opacity-40" : "bg-slate-700")} />
-                                <input type="number" min={chartDataMin} max={chartDataMax} value={zoomXMax === null ? '' : effectiveXMax} placeholder={zoomXMax === null ? 'Auto' : effectiveXMax.toString()} onChange={(e) => setZoomXMax(e.target.value === '' ? null : Math.max(chartDataMin, Number(e.target.value)))} className={cn("w-16 bg-transparent text-[10px] focus:outline-none focus:ring-1 focus:ring-cyan-500/50 rounded px-1 text-right font-mono font-bold transition-all", zoomXMax === null ? "text-slate-500" : "text-slate-200")} />
-                                <span className="text-[9px] text-slate-500 font-mono font-bold">ms</span>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            )}
-
-            <div className="bg-slate-950/30 rounded-xl p-4 border border-slate-800/40 m-4 flex flex-col flex-1 min-w-0 select-none">
-                <div className="relative w-full h-[380px]">
-                    <SafeResponsiveContainer width="100%" height="100%">
-                        <ScatterChart margin={{ top: 15, right: 30, left: 70, bottom: 45 }}>
-                            <CartesianGrid {...gridProps()} opacity={0.4} />
-                            <ChartXAxis dataKey="x" type="number" name={zoomXAxis.toUpperCase()} label={xAxisLabel} domain={chartAxesConfig.x.domain} ticks={chartAxesConfig.x.ticks} scale={zoomLogScale ? 'log' : 'auto'} allowDataOverflow />
-                            <ChartYAxis dataKey="y" type="number" name="Throughput" label={yAxisLabel} domain={chartAxesConfig.y.domain} ticks={chartAxesConfig.y.ticks} allowDataOverflow />
-                            <Tooltip
-                                content={<RichAgentWorkloadTooltip metadata={metadata} />}
-                                wrapperStyle={{ outline: 'none', zIndex: 100 }}
-                                cursor={{ stroke: getChartTheme().tick, strokeWidth: 1, strokeDasharray: '4 4' }}
-                            />
-                            {visibleChartLines.map(line => (
-                                <Scatter
-                                    key={line.id}
-                                    name={line.name}
-                                    data={line.data}
-                                    fill={line.color}
-                                    line={{ stroke: line.color, strokeWidth: line.id.includes('-p50') ? 3 : 2, strokeDasharray: line.dash === 'none' ? undefined : line.dash }}
-                                    isAnimationActive={false}
-                                />
-                            ))}
-                        </ScatterChart>
-                    </SafeResponsiveContainer>
-                </div>
-
-                <div className="mt-4 border-t border-slate-700/50 pt-3 px-2">
-                    <div className="flex items-center justify-between mb-2">
-                        <h4 className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Legend</h4>
-                    </div>
-                    <div className="flex flex-wrap gap-x-6 gap-y-3">
-                        {SCENARIOS.map((s) => activeTiers[s.id] && !s.comingSoon && (
-                            <div key={s.id} className="flex flex-col gap-1">
-                                <div className="text-[10px] font-bold text-slate-500 uppercase tracking-tight">
-                                    {s.name}
-                                </div>
-                                <div className="flex gap-x-4 gap-y-1 flex-wrap">
-                                    {['P50', 'P90', 'P99'].map((p, pIdx) => visiblePercentiles.includes(p) && (
-                                        <div key={p} className="flex items-center gap-1.5">
-                                            <div className="w-5 h-3 flex items-center">
-                                                <div className="w-full h-0 border-t-2" style={{ borderColor: SCENARIO_COLORS[s.id], borderStyle: pIdx === 1 ? 'dashed' : pIdx === 2 ? 'dotted' : 'solid' }} />
-                                            </div>
-                                            <span className="text-[10px] font-semibold text-slate-300">{p}</span>
-                                        </div>
-                                    ))}
-                                </div>
-                            </div>
-                        ))}
-                    </div>
-                </div>
-            </div>
-        </div>
-    );
+    const chartTheme = getChartTheme();
+    const tableLineStyle = selectedPercentile === 'P90' ? 'dashed' : selectedPercentile === 'P99' ? 'dotted' : 'solid';
 
     return (
-        <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col items-center pt-16 md:pl-24 w-full font-sans relative overflow-hidden bg-[radial-gradient(#334155_1.2px,transparent_1.2px)] bg-[size:24px_24px] bg-repeat">
-            {/* Pulsing Vibrant Neon Glow Background Shapes */}
-            <div className="absolute top-0 -left-1/4 w-1/2 h-1/2 bg-blue-600/25 rounded-full blur-3xl pointer-events-none animate-pulse" />
-            <div className="absolute bottom-0 -right-1/4 w-1/2 h-1/2 bg-emerald-600/25 rounded-full blur-3xl pointer-events-none animate-pulse" style={{ animationDelay: '2s' }} />
-
+        <div className="min-h-full bg-slate-950 text-slate-100 flex flex-col items-center w-full font-sans relative overflow-hidden">
             <WellLitHeader
+                kicker="Well-lit path"
                 pageTitle="Agentic serving"
+                subtitle="Long-context, multi-turn agentic code generation with prefix-aware routing, CPU DRAM KV-cache offloading, and Pallas kernel optimizations."
                 onNavigateBack={onNavigateBack}
                 onToggleMobileNav={onToggleMobileNav}
             />
 
-            <main className="w-full max-w-7xl px-6 py-8 flex flex-col space-y-6 z-10 relative">
+            {/* The app shell's <main> wraps every view, so this is a plain container. */}
+            <div className="mx-auto w-full max-w-6xl px-4 sm:px-6 py-6 flex flex-col space-y-6 z-10 relative">
 
-                <div className="relative overflow-hidden border border-slate-800/80 rounded-2xl bg-gradient-to-br from-slate-900/90 via-slate-900/50 to-slate-950/90 p-5 shadow-2xl backdrop-blur-xl group transition-all duration-500 hover:border-amber-500/30">
-                    <div className="absolute -top-24 -right-24 w-64 h-64 bg-amber-500/10 rounded-full blur-3xl group-hover:bg-amber-500/20 transition-all duration-700 pointer-events-none" />
-
-                    <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 relative">
-                        <div className="flex flex-col justify-between space-y-3">
+                {/* Architectural Overview Card (Matches Intelligent Routing 3-column layout) */}
+                <div className="surface-light rounded-3xl border border-zinc-200 bg-white overflow-hidden">
+                    <div className="grid grid-cols-1 lg:grid-cols-3 divide-y lg:divide-y-0 lg:divide-x divide-zinc-200">
+                        {/* Col 1: Overview */}
+                        <div className="p-4 sm:p-5 flex flex-col justify-between space-y-2.5">
                             <div>
-                                <div className="text-[10px] font-extrabold text-cyan-400 uppercase tracking-widest mb-2">Overview</div>
-                                <p className="text-xs text-slate-300 leading-relaxed">
-                                    Analyzes performance for long-context, multi-turn conversations featuring tool-calling delays and prefix-cache dependencies. Plots optimal <strong>llm-d</strong> optimizations (prefix-aware routing, CPU DRAM KV cache offloading, and queue depth load balancing) running <strong>{metadata?.model?.split('/').pop()?.split('-Instruct')[0] || 'Qwen3-Coder-480B-A35B'}</strong> over {metadata?.replicas || 8} {metadata?.accelerator?.toUpperCase() || 'TPU'} replicas.
+                                <div className="kicker text-accent-600 mb-1.5">Overview</div>
+                                <p className="text-xs sm:text-sm text-zinc-700 leading-relaxed">
+                                    Evaluates long-context, multi-turn agentic code generation with tool-calling pauses and deep prefix-cache reuse. Compares standard Kubernetes routing against <strong className="text-zinc-900">llm-d</strong> gateway scheduling and Pallas kernel optimizations on <strong className="text-zinc-900">{metadata?.model?.split('/').pop()?.split('-Instruct')[0] || 'Qwen3-Coder-480B-A35B'}</strong>.
                                 </p>
                             </div>
                         </div>
 
-                        <div className="space-y-2 lg:col-span-2">
-                            <div className="text-[10px] font-extrabold text-cyan-400/90 uppercase tracking-widest mb-1">
-                                Selectable optimizations
+                        {/* Col 2: Active Configurations */}
+                        <div className="p-4 sm:p-5 space-y-2">
+                            <div className="kicker text-zinc-700 mb-1.5">
+                                Active configurations
                             </div>
 
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                                {SCENARIOS.map((s) => (
-                                    <button
-                                        key={s.id}
-                                        onClick={() => !s.comingSoon && setActiveTiers(prev => ({ ...prev, [s.id]: !prev[s.id] }))}
-                                        className={cn(
-                                            'w-full text-left border rounded-lg p-2 flex items-center justify-between transition-all',
-                                            s.comingSoon ? 'cursor-not-allowed' : 'cursor-pointer',
-                                            activeTiers[s.id] && !s.comingSoon
-                                                ? 'bg-slate-900/60'
-                                                : 'border-slate-800/50 bg-slate-900/20 opacity-60'
-                                        )}
-                                        style={{ borderColor: activeTiers[s.id] && !s.comingSoon ? `${SCENARIO_COLORS[s.id]}50` : undefined }}
-                                    >
-                                        <div>
-                                            <div className="text-xs font-semibold text-slate-200">{s.name}</div>
-                                            <p className="text-[10px] text-slate-500">{s.description}</p>
-                                        </div>
-                                        {s.comingSoon ? (
-                                            <Badge tone="warning" size="xs">Coming soon</Badge>
-                                        ) : activeTiers[s.id] ? (
-                                            <span className="text-[9px] border px-1.5 py-0.5 rounded font-sans font-black uppercase tracking-wider select-none" style={{ backgroundColor: `${SCENARIO_COLORS[s.id]}20`, color: SCENARIO_COLORS[s.id], borderColor: `${SCENARIO_COLORS[s.id]}40` }}>Active</span>
-                                        ) : (
-                                            <Badge tone="neutral" size="xs">Inactive</Badge>
-                                        )}
-                                    </button>
-                                ))}
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-                    <div className="lg:col-span-6 border border-slate-800/80 rounded-xl bg-gradient-to-br from-slate-900 to-slate-950 p-4 flex flex-col items-stretch shadow-lg relative overflow-hidden">
-                        <div className="absolute -top-12 -left-12 w-32 h-32 bg-sky-500/5 rounded-full blur-2xl pointer-events-none" />
-
-                        <div className="mb-5 flex justify-between items-center relative z-10">
-                            <span className="text-[11px] font-extrabold text-sky-400/90 uppercase tracking-widest block">
-                                Benchmark scenario
-                            </span>
-                            <Button variant="secondary" size="xs" onClick={() => setIsModalOpen(true)} className="font-bold">
-                                <Code className="w-3 h-3" /> View configuration
-                            </Button>
-                        </div>
-
-                        <div className="grid grid-cols-12 gap-2">
-                            <div className="flex flex-col gap-3 col-span-4 border-r border-slate-800/60 pr-2">
-                                <div className="text-[10px] text-slate-400 font-semibold uppercase tracking-wider truncate">
-                                    Infra layer
-                                </div>
-                                <div className="flex flex-col gap-2 text-xs">
-                                    <div>
-                                        <span className="block text-[10px] text-slate-500 font-semibold mb-0.5 truncate">Provider / machine</span>
-                                        <span className="font-mono font-bold text-white truncate block flex items-center gap-1">
-                                            <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none">
-                                                <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4" />
-                                                <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853" />
-                                                <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05" />
-                                                <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335" />
-                                            </svg>
-                                            tpu7x-standard-8
-                                        </span>
-                                    </div>
-                                    <div>
-                                        <span className="block text-[10px] text-slate-500 font-semibold mb-0.5 truncate">Accelerator</span>
-                                        <span className="font-mono font-bold text-white truncate block">{metadata?.accelerator?.toUpperCase() || 'TPU7x'}</span>
-                                    </div>
-                                    <div>
-                                        <span className="block text-[10px] text-slate-500 font-semibold mb-0.5 truncate">Replicas</span>
-                                        <span className="font-mono font-bold text-white truncate block">{metadata?.replicas || 8}</span>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div className="flex flex-col gap-3 col-span-4 border-r border-slate-800/60 pr-2">
-                                <div className="text-[10px] text-slate-400 font-semibold uppercase tracking-wider truncate">
-                                    Model serving
-                                </div>
-                                <div className="flex flex-col gap-2 text-xs">
-                                    <div>
-                                        <span className="block text-[10px] text-slate-500 font-semibold mb-0.5 truncate">Model name</span>
-                                        <span className="font-mono font-bold text-white truncate block" title={metadata?.model || ''}>{metadata?.model?.split('/').pop()?.substring(0, 20) || 'Qwen3-Coder-480B'}...</span>
-                                    </div>
-                                    <div>
-                                        <span className="block text-[10px] text-slate-500 font-semibold mb-0.5 truncate">Parallelism strategy</span>
-                                        <span className="font-mono font-bold text-white truncate block">TP: 8</span>
-                                    </div>
-                                    <div>
-                                        <span className="block text-[10px] text-slate-500 font-semibold mb-0.5 truncate">Engine</span>
-                                        <span className="font-mono font-bold text-white truncate block">vLLM</span>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div className="flex flex-col gap-3 col-span-4">
-                                <div className="text-[10px] text-slate-400 font-semibold uppercase tracking-wider truncate">
-                                    Workload
-                                </div>
-                                <div className="flex flex-col gap-2 text-xs">
-                                    <div>
-                                        <span className="block text-[10px] text-slate-500 font-semibold mb-0.5 truncate">Test harness</span>
-                                        <span className="font-mono font-bold text-white truncate block">inference-perf</span>
-                                    </div>
-                                    <div>
-                                        <span className="block text-[10px] text-slate-500 font-semibold mb-0.5 truncate">Catalog use case</span>
-                                        <button onClick={() => onNavigate?.('workload-catalog')} className="font-mono font-bold text-white hover:text-slate-200 truncate flex items-center gap-1 transition-colors cursor-pointer">
-                                            Agentic Code Gen
-                                            <ExternalLink className="w-3 h-3 text-slate-400" />
-                                        </button>
-                                    </div>
-                                    <div>
-                                        <span className="block text-[10px] text-slate-500 font-semibold mb-0.5 truncate">I/OSL (Mean)</span>
-                                        <span className="font-mono font-bold text-white truncate block">{metadata ? `${Math.round(metadata.inputLengthMean).toLocaleString()} / ${Math.round(metadata.outputLengthMean).toLocaleString()}` : '... / ...'}</span>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div className="lg:col-span-3 border border-slate-800 rounded-xl bg-slate-900 p-4 flex flex-col justify-between shadow-lg relative overflow-hidden group hover:border-emerald-500/30 transition-all">
-                        <div className="absolute -top-10 -right-10 w-32 h-32 bg-emerald-500/5 rounded-full blur-2xl pointer-events-none transition-all group-hover:bg-emerald-500/10" />
-                        <div>
-                            <div className="text-[11px] font-extrabold text-emerald-400/90 uppercase tracking-widest mb-3 flex justify-between items-center">
-                                Primary outcomes {outcomes?.concurrency ? `@ ${outcomes.concurrency} concurrency` : ''}
+                            {SCENARIOS.map((s) => (
                                 <button
-                                    onClick={(e) => {
-                                        e.stopPropagation();
-                                        document.getElementById('summary-table')?.scrollIntoView({ behavior: 'smooth' });
-                                    }}
-                                    className="text-[10px] text-slate-400 hover:text-white underline cursor-pointer normal-case font-semibold"
+                                    key={s.id}
+                                    type="button"
+                                    onClick={() =>
+                                        setActiveTiers((prev) => {
+                                            const next = { ...prev, [s.id]: !prev[s.id] };
+                                            return Object.values(next).some(Boolean) ? next : prev;
+                                        })
+                                    }
+                                    className={cn(
+                                        'w-full text-left border rounded-2xl px-3.5 py-2 flex items-center justify-between gap-2 transition-all cursor-pointer',
+                                        activeTiers[s.id]
+                                            ? 'border-zinc-200 bg-zinc-50/70'
+                                            : 'border-zinc-200/70 bg-white opacity-55'
+                                    )}
                                 >
-                                    View table
+                                    <div className="min-w-0">
+                                        <div className="text-xs font-semibold text-zinc-900">{s.name}</div>
+                                        <p className="text-micro text-zinc-600">{s.description}</p>
+                                    </div>
+                                    <div className="flex items-center space-x-2.5 shrink-0">
+                                        {s.guideUrl && (
+                                            <a
+                                                href={s.guideUrl}
+                                                target="_blank"
+                                                rel="noreferrer"
+                                                onClick={(e) => e.stopPropagation()}
+                                                className="text-zinc-700 hover:text-zinc-950 transition-colors flex items-center space-x-1"
+                                            >
+                                                <span className="text-micro font-medium">Guide</span>
+                                                <ExternalLink className="w-3 h-3" />
+                                            </a>
+                                        )}
+                                        <SeriesMarkerSvg
+                                            shape={SCENARIO_SHAPES[s.id]}
+                                            color={activeTiers[s.id] ? SCENARIO_COLORS[s.id] : chartTheme.muted}
+                                            size={11}
+                                        />
+                                    </div>
                                 </button>
+                            ))}
+                        </div>
+
+                        {/* Col 3: Upcoming Variants */}
+                        <div className="p-4 sm:p-5 space-y-2 bg-zinc-50/30">
+                            <div className="kicker text-zinc-700 mb-1.5">
+                                Upcoming variants
                             </div>
-                            <div className="grid grid-cols-1 gap-4 mt-2">
-                                <div className="bg-slate-800/40 border border-slate-700/50 rounded-lg p-2.5 hover:border-sky-500/20 transition-all flex justify-between items-center">
-                                    <div>
-                                        <h3 className="text-xs font-extrabold text-slate-400 uppercase tracking-wider mb-0.5 truncate">
-                                            Throughput increase
-                                        </h3>
-                                        <div className="text-[10px] text-slate-500 font-normal truncate">
-                                            (total tokens/sec)
-                                        </div>
-                                    </div>
-                                    <h4 className="text-base font-black text-sky-400 font-mono">
-                                        {outcomes?.throughput || 'N/A'}
-                                    </h4>
+
+                            <div className="border border-zinc-200/80 rounded-2xl bg-white px-3.5 py-2 flex items-center justify-between">
+                                <div>
+                                    <div className="text-xs font-semibold text-zinc-800">Multi-Agent Speculative Decoding</div>
+                                    <p className="text-micro text-zinc-600">Draft-target verification across agent turns</p>
                                 </div>
-                                <div className="bg-slate-800/40 border border-slate-700/50 rounded-lg p-2.5 hover:border-amber-500/20 transition-all flex justify-between items-center">
-                                    <div>
-                                        <h3 className="text-xs font-extrabold text-slate-400 uppercase tracking-wider mb-0.5 truncate">
-                                            Latency reduction
-                                        </h3>
-                                        <div className="text-[10px] text-slate-500 font-normal truncate">
-                                            (TTFT P50)
-                                        </div>
-                                    </div>
-                                    <h4 className="text-base font-black text-amber-400 font-mono">
-                                        {outcomes?.latency || 'N/A'}
-                                    </h4>
+                                <div className="flex items-center space-x-2 shrink-0">
+                                    <a
+                                        href="https://github.com/llm-d/llm-d/tree/main/guides/agentic-serving"
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="text-zinc-700 hover:text-zinc-950 transition-colors flex items-center space-x-1"
+                                    >
+                                        <span className="text-micro font-medium">Guide</span>
+                                        <ExternalLink className="w-3 h-3" />
+                                    </a>
+                                    <Badge tone="warning" size="xs">Soon</Badge>
+                                </div>
+                            </div>
+
+                            <div className="border border-zinc-200/80 rounded-2xl bg-white px-3.5 py-2 flex items-center justify-between">
+                                <div>
+                                    <div className="text-xs font-semibold text-zinc-800">Cross-Turn Prefix Pre-Warming</div>
+                                    <p className="text-micro text-zinc-600">Async KV hydration during tool execution</p>
+                                </div>
+                                <div className="flex items-center space-x-2 shrink-0">
+                                    <a
+                                        href="https://github.com/llm-d/llm-d/tree/main/guides/agentic-serving"
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="text-zinc-700 hover:text-zinc-950 transition-colors flex items-center space-x-1"
+                                    >
+                                        <span className="text-micro font-medium">Guide</span>
+                                        <ExternalLink className="w-3 h-3" />
+                                    </a>
+                                    <Badge tone="warning" size="xs">Soon</Badge>
                                 </div>
                             </div>
                         </div>
                     </div>
+                </div>
 
-                    <div className="lg:col-span-3 border border-slate-800 rounded-xl bg-slate-900 p-4 flex flex-col justify-between shadow-lg relative overflow-hidden">
-                        <div>
-                            <p className="text-[11px] font-extrabold text-cyan-400 uppercase tracking-widest mb-2">
-                                Action
-                            </p>
-                            <h3 className="text-base font-bold text-white mb-1 truncate">
-                                Reproducibility guide
-                            </h3>
-                            <p className="text-xs text-slate-500 leading-relaxed">
-                                Copy and replicate this exact recipe on your cluster deployment.
-                            </p>
+                {/* Compact Benchmark Scenario & Outcomes Strip (Matches Intelligent Routing) */}
+                <div className="surface-light rounded-3xl border border-zinc-200 bg-white overflow-hidden">
+                    <div className="border-b border-zinc-200 bg-zinc-50/80 px-5 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-3">
+                            <h2 className="kicker text-accent-600">
+                                Benchmark scenario & outcomes
+                            </h2>
+                            <span className="text-zinc-300" aria-hidden="true">|</span>
+                            <span className="text-xs text-zinc-700">
+                                inference-perf · Agentic Code Generation ({selectedConcurrency != null ? `Concurrency ${selectedConcurrency}` : '60 concurrent sessions'})
+                            </span>
                         </div>
-
-                        <a
-                            href="https://github.com/llm-d/llm-d/tree/main/guides/agentic-serving"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="w-full mt-4 py-2 bg-cyan-600 hover:bg-cyan-500 text-white font-semibold text-xs rounded-lg shadow transition-all flex items-center justify-center gap-1.5 truncate cursor-pointer no-underline"
-                        >
-                            <span>View instructions</span>
-                            <ExternalLink className="w-3.5 h-3.5 shrink-0 opacity-80" />
-                        </a>
-                    </div>
-                </div>
-
-                <div className="flex flex-col gap-6 w-full">
-                    {renderChart('detailed-chart-1', `${yAxisLabel} vs. ${xAxisLabel}`)}
-                </div>
-
-                {/* Summary Metrics Table */}
-                <Panel
-                    id="summary-table"
-                    className="bg-slate-900 border-slate-800 shadow-xl flex flex-col"
-                    title={
-                        <span className="block">
-                            <span className="block text-md font-bold">Summary metrics comparison</span>
-                            <span className="block text-xs text-slate-500 font-normal">Comparing Reference configuration vs. Combined Optimizations side-by-side across concurrency levels.</span>
-                        </span>
-                    }
-                    actions={
-                        <>
-                            <Button variant="secondary" size="sm" onClick={() => setShowTableFilters(!showTableFilters)} className="uppercase tracking-widest text-[10px] font-extrabold">
-                                Filters
-                                {showTableFilters ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                        <div className="flex flex-wrap items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    document.getElementById('summary-table')?.scrollIntoView({ behavior: 'smooth' });
+                                }}
+                                className="text-xs font-semibold text-accent-600 hover:text-accent-700 px-2 py-1 transition-colors cursor-pointer"
+                            >
+                                View summary table →
+                            </button>
+                            <Button
+                                variant="primary"
+                                size="sm"
+                                onClick={() => setIsModalOpen(true)}
+                                className="h-7 px-3.5 text-xs font-semibold"
+                            >
+                                <span>Reproducibility guide</span>
                             </Button>
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-zinc-200">
+                        {/* Left: Compact 6-item Environment & Serving Spec Strip */}
+                        <div className="lg:col-span-8 xl:col-span-9 p-4 sm:p-5 grid grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-3.5 items-start">
+                            <div>
+                                <span className="block text-micro font-medium text-zinc-600 mb-0.5">Provider / machine</span>
+                                <span className="font-sans font-semibold text-zinc-900 text-xs flex items-center gap-1.5">
+                                    <GoogleMark />
+                                    {metadata?.machineType || 'tpu7x-standard-8'}
+                                </span>
+                            </div>
+                            <div>
+                                <span className="block text-micro font-medium text-zinc-600 mb-0.5">Accelerator</span>
+                                <span className="font-sans font-semibold text-zinc-900 text-xs block">
+                                    {metadata?.accelerator?.toUpperCase() || 'TPU7X'} ({metadata?.replicas || 8} replicas)
+                                </span>
+                            </div>
+                            <div>
+                                <span className="block text-micro font-medium text-zinc-600 mb-0.5">ISL / OSL</span>
+                                <span className="font-sans font-semibold text-zinc-900 text-xs block tabular-nums">
+                                    {metadata ? `${Math.round(metadata.inputLengthMean).toLocaleString()} / ${Math.round(metadata.outputLengthMean).toLocaleString()}` : '163,000 / 425'} tok
+                                </span>
+                            </div>
+                            <div>
+                                <span className="block text-micro font-medium text-zinc-600 mb-0.5">Model name</span>
+                                <span className="font-sans font-semibold text-zinc-900 text-xs block truncate" title={metadata?.model || ''}>
+                                    {metadata?.model?.split('/').pop()?.substring(0, 26) || 'Qwen3-Coder-480B'}
+                                </span>
+                            </div>
+                            <div>
+                                <span className="block text-micro font-medium text-zinc-600 mb-0.5">Engine & TP</span>
+                                <span className="font-sans font-semibold text-zinc-900 text-xs block">
+                                    vLLM (TP8 · FP8)
+                                </span>
+                            </div>
+                            <div>
+                                <span className="block text-micro font-medium text-zinc-600 mb-0.5">Test harness</span>
+                                <a
+                                    href="https://github.com/kubernetes-sigs/inference-perf"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="font-sans font-semibold text-zinc-900 hover:text-accent-600 text-xs inline-flex items-center gap-1 transition-colors cursor-pointer"
+                                >
+                                    <span>inference-perf</span>
+                                    <ExternalLink className="w-3 h-3 text-zinc-600" />
+                                </a>
+                            </div>
+                        </div>
+
+                        {/* Headline: the same proof as Home's card, then the live reports under their own conditions */}
+                        <div className="lg:col-span-4 xl:col-span-3 p-4 sm:p-5 bg-zinc-50/50">
+                            {renderWellLitProofOutcome({
+                                proof: AGENTIC_PROOF,
+                                onNavigate,
+                                live: liveProof && {
+                                    source: 'Live reports on this page',
+                                    metric: liveProof.metric,
+                                    claim: 'total throughput',
+                                    context: liveProof.context,
+                                },
+                            })}
+                        </div>
+                    </div>
+                </div>
+
+                {/* Telemetry Charts (Matches Intelligent Routing 2-panel LineChart layout) */}
+                <div className="flex flex-col gap-6 w-full">
+                    <AgenticTelemetryChart
+                        data={data}
+                        metadata={metadata}
+                        activeTiers={activeTiers}
+                        initialXAxis="ntpot"
+                        initialYAxis="total"
+                        initialLogScale={true}
+                    />
+                    <AgenticTelemetryChart
+                        data={data}
+                        metadata={metadata}
+                        activeTiers={activeTiers}
+                        initialXAxis="ttft"
+                        initialYAxis="total"
+                        initialLogScale={true}
+                    />
+                </div>
+
+                {/* Summary Metrics Table (Matches Intelligent Routing inline header controls + SeriesLineSwatch) */}
+                <div id="summary-table" className="surface-light rounded-3xl border border-zinc-200 bg-white overflow-hidden">
+                    <div className="px-5 sm:px-7 py-4 border-b border-zinc-200 flex flex-wrap justify-between items-center gap-4">
+                        <div>
+                            <span className="kicker block text-accent-600 mb-0.5">
+                                Stepwise breakdown
+                            </span>
+                            <h2 className="text-base sm:text-lg font-semibold text-zinc-900 tracking-tight">
+                                Summary metrics comparison
+                            </h2>
+                            <span className="text-xs text-zinc-700">
+                                Comparing K8s Service (Reference), llm-d Routing, and Combined Optimizations across concurrency levels.
+                            </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2.5">
+                            <ToggleGroup
+                                size="xs"
+                                options={[
+                                    { value: 'ttft', label: 'TTFT' },
+                                    { value: 'itl', label: 'ITL' },
+                                    { value: 'ntpot', label: 'NTPOT' },
+                                    { value: 'tpot', label: 'TPOT' },
+                                    { value: 'e2e', label: 'E2E' },
+                                ]}
+                                value={tableMetricMode}
+                                onChange={setTableMetricMode}
+                            />
+                            <ToggleGroup
+                                size="xs"
+                                options={[
+                                    { value: 'P50', label: 'P50' },
+                                    { value: 'P90', label: 'P90' },
+                                    { value: 'P99', label: 'P99' },
+                                ]}
+                                value={selectedPercentile}
+                                onChange={setSelectedPercentile}
+                            />
                             <Button variant="secondary" size="sm" onClick={exportToCSV}>
                                 Export CSV
                             </Button>
-                        </>
-                    }
-                >
-                    {showTableFilters && (
-                        <div className="bg-slate-800/40 border border-slate-700/50 rounded-lg px-4 py-3 mb-4 flex flex-wrap items-center gap-3">
-                            <div className="flex items-center gap-2">
-                                <span className="text-[10px] text-slate-400 font-extrabold uppercase tracking-widest">Latency:</span>
-                                <ToggleGroup
-                                    size="xs"
-                                    options={['ntpot', 'tpot', 'ttft', 'itl', 'e2e'].map((mode) => ({ value: mode, label: mode.toUpperCase() }))}
-                                    value={tableMetricMode}
-                                    onChange={setTableMetricMode}
-                                />
-                            </div>
-                            <div className="flex items-center gap-2">
-                                <span className="text-[10px] text-slate-400 font-extrabold uppercase tracking-widest">Percentile:</span>
-                                <ToggleGroup
-                                    size="xs"
-                                    options={['P50', 'P90', 'P99'].map((p) => ({ value: p, label: p }))}
-                                    value={selectedPercentile}
-                                    onChange={setSelectedPercentile}
-                                />
-                            </div>
-                            <div className="flex items-center gap-2">
-                                <span className="text-[10px] text-slate-400 font-extrabold uppercase tracking-widest">Throughput:</span>
-                                <ToggleGroup
-                                    size="xs"
-                                    options={[['output', 'Output'], ['input', 'Input'], ['total', 'Total'], ['qps', 'QPS']].map(([value, label]) => ({ value, label }))}
-                                    value={tableThroughputMode}
-                                    onChange={setTableThroughputMode}
-                                />
-                            </div>
                         </div>
-                    )}
+                    </div>
 
-                    <div className="flex-1 overflow-auto rounded-lg border border-slate-800">
-                        <table className="w-full text-xs text-left text-slate-300">
-                            <thead className="text-[10px] font-extrabold text-white uppercase tracking-widest bg-slate-950 border-b border-slate-800">
+                    <div className="overflow-x-auto">
+                        <table className="w-full text-xs text-left text-zinc-800">
+                            <thead className="label-caps text-zinc-700 bg-zinc-50/90 border-b border-zinc-200">
                                 <tr>
-                                    <th rowSpan="2" className="px-3 py-2 border-r border-slate-800 w-24 align-bottom">Concurrency</th>
-                                    <th colSpan="2" className="px-3 py-1.5 border-r border-slate-800 text-center border-b border-slate-700/50 text-orange-400/80">Reference</th>
-                                    <th colSpan="2" className="px-3 py-1.5 border-r border-slate-800 text-center border-b border-slate-700/50 text-cyan-400/80">Combined Optimizations</th>
-                                    <th colSpan="2" className="px-3 py-1.5 text-center border-b border-slate-700/50 text-emerald-400/80">Delta</th>
-                                </tr>
-                                <tr>
-                                    <th className="px-3 py-1.5 border-r border-slate-800/50 text-[9px]">{tableMetricMode.toUpperCase()} {selectedPercentile}</th>
-                                    <th className="px-3 py-1.5 border-r border-slate-800 text-[9px]">Throughput</th>
-                                    <th className="px-3 py-1.5 border-r border-slate-800/50 text-[9px]">{tableMetricMode.toUpperCase()} {selectedPercentile}</th>
-                                    <th className="px-3 py-1.5 border-r border-slate-800 text-[9px]">Throughput</th>
-                                    <th className="px-3 py-1.5 border-r border-slate-800/50 text-[9px] text-center">Latency</th>
-                                    <th className="px-3 py-1.5 text-[9px] text-center">Throughput</th>
+                                    <th
+                                        scope="col"
+                                        className="px-5 py-3 cursor-pointer hover:text-zinc-950 transition-colors w-32"
+                                        onClick={() =>
+                                            setSortConfig((prev) => ({
+                                                key: 'concurrency',
+                                                direction: prev.key === 'concurrency' && prev.direction === 'asc' ? 'desc' : 'asc',
+                                            }))
+                                        }
+                                    >
+                                        <div className="flex items-center gap-1">
+                                            Concurrency {sortConfig.key === 'concurrency' && <span className="text-accent-600">{sortConfig.direction === 'asc' ? '↑' : '↓'}</span>}
+                                        </div>
+                                    </th>
+                                    <th scope="col" className="px-5 py-3 border-l border-zinc-200">
+                                        <span className="inline-flex items-center gap-2 text-zinc-800">
+                                            <SeriesLineSwatch
+                                                shape={SCENARIO_SHAPES[0]}
+                                                color={SCENARIO_COLORS[0]}
+                                                lineStyle={tableLineStyle}
+                                            />
+                                            <span>K8s Service (Reference) ({selectedPercentile})</span>
+                                        </span>
+                                    </th>
+                                    <th scope="col" className="px-5 py-3 border-l border-zinc-200">
+                                        <span className="inline-flex items-center gap-2 text-zinc-800">
+                                            <SeriesLineSwatch
+                                                shape={SCENARIO_SHAPES[1]}
+                                                color={SCENARIO_COLORS[1]}
+                                                lineStyle={tableLineStyle}
+                                            />
+                                            <span>llm-d Routing ({selectedPercentile})</span>
+                                        </span>
+                                    </th>
+                                    <th scope="col" className="px-5 py-3 border-l border-zinc-200">
+                                        <span className="inline-flex items-center gap-2 text-zinc-800">
+                                            <SeriesLineSwatch
+                                                shape={SCENARIO_SHAPES[2]}
+                                                color={SCENARIO_COLORS[2]}
+                                                lineStyle={tableLineStyle}
+                                            />
+                                            <span>Combined Optimizations ({selectedPercentile})</span>
+                                        </span>
+                                    </th>
+                                    <th
+                                        scope="col"
+                                        className="px-5 py-3 border-l border-zinc-200 text-right cursor-pointer hover:text-zinc-950"
+                                        onClick={() =>
+                                            setSortConfig((prev) => ({
+                                                key: 'gain',
+                                                direction: prev.key === 'gain' && prev.direction === 'asc' ? 'desc' : 'asc',
+                                            }))
+                                        }
+                                    >
+                                        <div className="flex items-center justify-end gap-1 text-zinc-900">
+                                            Difference (%) {sortConfig.key === 'gain' && <span className="text-accent-600">{sortConfig.direction === 'asc' ? '↑' : '↓'}</span>}
+                                        </div>
+                                    </th>
                                 </tr>
                             </thead>
-                            <tbody className="divide-y divide-slate-800/80 font-mono">
+                            <tbody className="divide-y divide-zinc-200/80 font-mono">
                                 {tableRows.map((row, rIdx) => (
                                     <tr
                                         key={rIdx}
                                         onClick={() => setSelectedConcurrency(row.concurrency)}
                                         className={cn(
-                                            'hover:bg-slate-800/20 transition-colors cursor-pointer',
-                                            row.isCurrent && 'bg-slate-800/70 font-bold'
+                                            'hover:bg-zinc-50/80 transition-colors cursor-pointer tabular-nums',
+                                            row.isCurrent && 'bg-accent-50/40'
                                         )}
                                     >
-                                        <td className="px-3 py-2.5 border-r border-slate-800 font-bold text-white font-sans flex items-center gap-2">
-                                            <span>{row.concurrency}</span>
-                                            {row.isCurrent && <Badge tone="info" size="xs" className="font-sans">Active</Badge>}
+                                        <td className="px-5 py-3 text-xs text-zinc-900 font-semibold font-sans">
+                                            <div className="flex items-center gap-2">
+                                                <span>{row.concurrency}</span>
+                                                {row.isCurrent && <Badge tone="info" size="xs">Active</Badge>}
+                                            </div>
                                         </td>
-                                        <td className="px-3 py-2.5 border-r border-slate-800/50 text-slate-400">
+                                        <td className="px-5 py-3 text-xs border-l border-zinc-200 text-zinc-800">
                                             {row.refVal > 0 ? `${row.refVal.toFixed(1)} ms` : 'N/A'}
                                         </td>
-                                        <td className="px-3 py-2.5 border-r border-slate-800 text-slate-400">
-                                            {row.refThroughput > 0 ? `${row.refThroughput.toFixed(0)} ${tableThroughputMode === 'qps' ? 'qps' : 'tok/s'}` : 'N/A'}
+                                        <td className="px-5 py-3 text-xs border-l border-zinc-200 text-zinc-800">
+                                            {row.routeVal > 0 ? `${row.routeVal.toFixed(1)} ms` : 'N/A'}
                                         </td>
-                                        <td className="px-3 py-2.5 border-r border-slate-800/50 text-cyan-400 font-bold">
-                                            {row.optVal > 0 ? `${row.optVal.toFixed(1)} ms` : 'N/A'}
+                                        <td className="px-5 py-3 text-xs border-l border-zinc-200 text-zinc-900 font-semibold">
+                                            {row.combVal > 0 ? `${row.combVal.toFixed(1)} ms` : 'N/A'}
                                         </td>
-                                        <td className="px-3 py-2.5 border-r border-slate-800 text-cyan-400 font-bold">
-                                            {row.optThroughput > 0 ? `${row.optThroughput.toFixed(0)} ${tableThroughputMode === 'qps' ? 'qps' : 'tok/s'}` : 'N/A'}
-                                        </td>
-                                        <td className={cn('px-3 py-2.5 border-r border-slate-800/50 text-center font-bold', row.latencyGain > 0 ? 'text-emerald-400' : 'text-red-400')}>
-                                            {row.latencyGain !== 0 ? `${row.latencyGain > 0 ? '-' : '+'}${Math.abs(row.latencyGain).toFixed(1)}%` : 'N/A'}
-                                        </td>
-                                        <td className={cn('px-3 py-2.5 text-center font-bold', row.throughputGain > 0 ? 'text-emerald-400' : 'text-red-400')}>
-                                            {row.throughputGain !== 0 ? `${row.throughputGain > 0 ? '+' : ''}${row.throughputGain.toFixed(1)}%` : 'N/A'}
+                                        <td className="px-5 py-3 border-l border-zinc-200 text-right">
+                                            {row.gain === null ? (
+                                                <Badge tone="neutral" size="md">N/A</Badge>
+                                            ) : (
+                                                <Badge
+                                                    tone={row.gain > 0 ? 'success' : row.gain < 0 ? 'danger' : 'neutral'}
+                                                    size="md"
+                                                >
+                                                    {row.gain > 0 ? `+${Math.round(row.gain)}%` : row.gain < 0 ? `${Math.round(row.gain)}%` : '0%'}
+                                                </Badge>
+                                            )}
                                         </td>
                                     </tr>
                                 ))}
                             </tbody>
                         </table>
                     </div>
-                </Panel>
-            </main>
+                </div>
+            </div>
 
             <Modal
                 isOpen={isModalOpen}
@@ -921,19 +1054,30 @@ export default function AgenticWorkloadsDashboard({ onNavigateBack, onNavigate, 
                 className="max-w-3xl"
                 title={
                     <span className="flex items-center">
-                        <span className="p-2 bg-cyan-500/20 text-cyan-400 rounded-lg mr-3 inline-flex">
+                        <span className="p-2 bg-accent-600/20 text-accent-700 rounded-lg mr-3 inline-flex">
                             <Code className="w-5 h-5" />
                         </span>
                         <span>
-                            <span className="block text-base font-bold">Benchmark test configuration</span>
-                            <span className="block text-[10px] text-slate-400 mt-0.5 font-normal">View and copy the exact recipes used for this workload replay.</span>
+                            <span className="block text-base font-bold">Reproducibility & configuration guide</span>
+                            <span className="block text-tiny text-slate-400 mt-0.5 font-normal">View and copy the exact manifests and traffic recipes used for this workload replay.</span>
                         </span>
                     </span>
                 }
                 footer={
-                    <Button variant="secondary" size="sm" onClick={() => setIsModalOpen(false)}>
-                        Close
-                    </Button>
+                    <div className="flex items-center justify-between w-full">
+                        <a
+                            href="https://github.com/llm-d/llm-d/tree/main/guides/agentic-serving"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1.5 text-xs font-semibold text-accent-700 hover:text-accent-800"
+                        >
+                            <span>View full guide on GitHub</span>
+                            <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                        <Button variant="secondary" size="sm" onClick={() => setIsModalOpen(false)}>
+                            Close
+                        </Button>
+                    </div>
                 }
             >
                 <div className="flex border-b border-slate-800 bg-slate-900/60 px-6 pt-2 gap-1 overflow-x-auto no-scrollbar">
@@ -944,7 +1088,7 @@ export default function AgenticWorkloadsDashboard({ onNavigateBack, onNavigate, 
                             className={cn(
                                 'px-4 py-2 text-xs font-bold border-b-2 transition-all shrink-0 cursor-pointer',
                                 activeRecipeTab === idx
-                                    ? 'border-cyan-500 text-cyan-400'
+                                    ? 'border-accent-600 text-accent-700'
                                     : 'border-transparent text-slate-400 hover:text-slate-200'
                             )}
                         >
@@ -953,7 +1097,7 @@ export default function AgenticWorkloadsDashboard({ onNavigateBack, onNavigate, 
                     ))}
                 </div>
 
-                <div className="p-6 flex-1 overflow-y-auto bg-slate-950 font-mono text-[10px] text-slate-300 relative">
+                <div className="p-6 flex-1 overflow-y-auto bg-slate-950 font-mono text-tiny text-slate-300 relative">
                     {activeRecipeTab === 0 && (
                         <>
                             <Button
@@ -963,7 +1107,7 @@ export default function AgenticWorkloadsDashboard({ onNavigateBack, onNavigate, 
                                 className="absolute top-4 right-4"
                             >
                                 {copiedStates['vllm'] ? <Check className="w-3 h-3 text-emerald-400" /> : <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>}
-                                <span className="text-[9px] font-bold">{copiedStates['vllm'] ? 'Copied!' : 'Copy code'}</span>
+                                <span className="text-tiny font-bold">{copiedStates['vllm'] ? 'Copied!' : 'Copy code'}</span>
                             </Button>
                             <pre className="whitespace-pre-wrap">{RECIPE_VLLM}</pre>
                         </>
@@ -977,7 +1121,7 @@ export default function AgenticWorkloadsDashboard({ onNavigateBack, onNavigate, 
                                 className="absolute top-4 right-4"
                             >
                                 {copiedStates['k8s'] ? <Check className="w-3 h-3 text-emerald-400" /> : <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>}
-                                <span className="text-[9px] font-bold">{copiedStates['k8s'] ? 'Copied!' : 'Copy code'}</span>
+                                <span className="text-tiny font-bold">{copiedStates['k8s'] ? 'Copied!' : 'Copy code'}</span>
                             </Button>
                             <pre className="whitespace-pre-wrap">{RECIPE_K8S}</pre>
                         </>
@@ -991,7 +1135,7 @@ export default function AgenticWorkloadsDashboard({ onNavigateBack, onNavigate, 
                                 className="absolute top-4 right-4"
                             >
                                 {copiedStates['traffic'] ? <Check className="w-3 h-3 text-emerald-400" /> : <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>}
-                                <span className="text-[9px] font-bold">{copiedStates['traffic'] ? 'Copied!' : 'Copy code'}</span>
+                                <span className="text-tiny font-bold">{copiedStates['traffic'] ? 'Copied!' : 'Copy code'}</span>
                             </Button>
                             <pre className="whitespace-pre-wrap">{RECIPE_TRAFFIC}</pre>
                         </>
@@ -1003,7 +1147,7 @@ export default function AgenticWorkloadsDashboard({ onNavigateBack, onNavigate, 
                                 size="xs"
                                 onClick={() => {
                                     const jsonData = {};
-                                    data.forEach(d => {
+                                    data.forEach((d) => {
                                         const key = `${d.scenario}_c${d.concurrency}`;
                                         jsonData[key] = {
                                             scenario: d.scenario,
@@ -1018,11 +1162,11 @@ export default function AgenticWorkloadsDashboard({ onNavigateBack, onNavigate, 
                                 className="absolute top-4 right-4"
                             >
                                 {copiedStates['json'] ? <Check className="w-3 h-3 text-emerald-400" /> : <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>}
-                                <span className="text-[9px] font-bold">{copiedStates['json'] ? 'Copied!' : 'Copy JSON'}</span>
+                                <span className="text-tiny font-bold">{copiedStates['json'] ? 'Copied!' : 'Copy JSON'}</span>
                             </Button>
                             <pre className="whitespace-pre-wrap">
                                 {JSON.stringify(
-                                    Object.fromEntries(data.map(d => [
+                                    Object.fromEntries(data.map((d) => [
                                         `${d.scenario}_c${d.concurrency}`,
                                         { scenario: d.scenario, concurrency: d.concurrency, throughput: d.throughput, ttft_p50_ms: d.ttft.p50, tpot_p50_ms: d.tpot.p50 }
                                     ])),

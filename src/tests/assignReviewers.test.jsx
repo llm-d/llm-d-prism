@@ -468,8 +468,8 @@ describe('Issue #187 — Assign Reviewers Input, Persistence, and Review Queue U
             expect(step4Reviewers.textContent).toContain('@Alice');
             expect(step4Reviewers.textContent).toContain('@bob');
 
-            // Submit for Public Review
-            const submitBtn = screen.getByRole('button', { name: /Submit for Public Review/i });
+            // Submit for review
+            const submitBtn = screen.getByRole('button', { name: /Submit for (?:Public )?Review/i });
             fireEvent.click(submitBtn);
 
             await waitFor(() => {
@@ -510,7 +510,7 @@ describe('Issue #187 — Assign Reviewers Input, Persistence, and Review Queue U
 
             expect(screen.getByTestId('step4-assigned-reviewers').textContent).toBe('None (any maintainer)');
 
-            fireEvent.click(screen.getByRole('button', { name: /Submit for Public Review/i }));
+            fireEvent.click(screen.getByRole('button', { name: /Submit for (?:Public )?Review/i }));
 
             await waitFor(() => {
                 expect(postedBodies.length).toBe(1);

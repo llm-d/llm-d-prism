@@ -16,7 +16,9 @@ import { Request, Response } from 'express';
 import { validateGitHubToken } from '../../oauth.ts';
 import { isPlaygroundMode } from '../../iam.ts';
 import { readResultPayload, writeResult, readResultMetadata } from '../gcs.ts';
-import { storageErrorStatus } from '../backend.ts';
+import { getResultsStoreBucket } from '../../buckets.js';
+import { isS3ResultsStore } from '../backend.ts';
+import { storageFailure } from '../errors.ts';
 import { PrismSubmissionState } from '../api.ts';
 
 export interface ReviewResultsRequest {
@@ -144,9 +146,11 @@ export async function reviewResultsHandler(
             updatedData: payload
         });
     } catch (error: unknown) {
-        console.error('[Results Review API Error]', error);
-        const msg = error instanceof Error ? error.message : String(error);
-        return res.status(storageErrorStatus(error, 500)).json({ error: 'Failed to update result submission status', details: msg });
+        const bucket = isS3ResultsStore() ? (process.env.RESULTS_STORE_BUCKET || 's3') : getResultsStoreBucket();
+        const failure = storageFailure(error, { bucket, action: 'write', fallbackMessage: 'Failed to update result submission status' });
+        if (failure.status === 403) console.warn('[Results Review API]', failure.body.error);
+        else console.error('[Results Review API Error]', error);
+        return res.status(failure.status).json(failure.body);
     }
 }
 

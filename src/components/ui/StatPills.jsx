@@ -13,20 +13,43 @@
 // limitations under the License.
 
 import React from 'react';
+import { cn } from '../../utils/cn';
 import { ToggleGroup } from './ToggleGroup';
 
-// Multi-select pill group for chart stat/percentile visibility
-// ("Stats: Mean P90", "Percentiles: P50 P90 P99"). A ToggleGroup preset:
-// options are bare strings and the label is the value. options: string[].
-export function StatPills({ options, active, onToggle, className }) {
+// Multi-select pill group for chart stat/percentile visibility.
+export function StatPills({ options, selected, active, onToggle, size = 'xs', className }) {
+    const rawActive = selected ?? active ?? [];
+    const activeSet = rawActive instanceof Set ? rawActive : new Set(rawActive);
     return (
-        <ToggleGroup
-            options={options.map(p => ({ value: p, label: p }))}
-            value={new Set(active)}
-            onChange={onToggle}
-            multiSelect
-            variant="fill"
-            className={className}
-        />
+        <div
+            role="group"
+            className={cn(
+                'surface-light inline-flex items-center gap-0.5 bg-white border border-zinc-200 rounded-full p-0.5 shrink-0',
+                className
+            )}
+        >
+            {options.map((opt) => {
+                const value = typeof opt === 'object' ? opt.value : opt;
+                const label = typeof opt === 'object' ? opt.label : opt;
+                const isActive = activeSet.has(value);
+                return (
+                    <button
+                        key={value}
+                        type="button"
+                        aria-pressed={isActive}
+                        onClick={() => onToggle(value)}
+                        className={cn(
+                            'font-medium rounded-full transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/50',
+                            size === 'xs' ? 'px-2.5 py-0.5 text-micro' : 'px-3 py-1 text-xs',
+                            isActive
+                                ? 'bg-accent-600 text-white shadow-xs'
+                                : 'text-zinc-700 hover:text-zinc-900'
+                        )}
+                    >
+                        {label}
+                    </button>
+                );
+            })}
+        </div>
     );
 }

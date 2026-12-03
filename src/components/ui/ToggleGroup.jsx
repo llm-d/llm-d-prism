@@ -15,23 +15,18 @@
 import React from 'react';
 import { cn } from '../../utils/cn';
 
-// Segmented control for metric/mode selectors (e.g. TTFT | TPOT | E2E).
-// options: [{ value, label, disabled? }]
-// multiSelect: value is a Set and onChange still receives only the clicked
-// value, so the caller owns toggling and the signature is the same either way.
-// variant 'fill' is the visibility-toggle look StatPills wraps.
+// Segmented pill control for metric/mode selectors (e.g. TTFT | TPOT | E2E).
+// Name the group with aria-label, or aria-labelledby when a visible label sits
+// next to it: two unnamed groups side by side sound the same to a screen reader.
 export function ToggleGroup({ options, value, onChange, size = 'sm', variant = 'segmented', fullWidth = false, multiSelect = false, className, 'aria-label': ariaLabel, 'aria-labelledby': ariaLabelledBy }) {
-    const fill = variant === 'fill';
     return (
         <div
             role="group"
             aria-label={ariaLabel}
             aria-labelledby={ariaLabelledBy}
             className={cn(
-                'inline-flex items-center rounded-lg p-0.5 gap-0.5',
-                fill
-                    ? 'bg-slate-100 dark:bg-slate-900/50 border border-theme-border shrink-0'
-                    : 'border border-theme-border bg-slate-100 dark:bg-slate-900',
+                'surface-light inline-flex items-center rounded-full border border-zinc-200 bg-white p-0.5 gap-0.5',
+                variant === 'fill' && 'shrink-0',
                 fullWidth && 'flex w-full',
                 className
             )}
@@ -46,15 +41,12 @@ export function ToggleGroup({ options, value, onChange, size = 'sm', variant = '
                         aria-pressed={isActive}
                         onClick={() => onChange(opt.value)}
                         className={cn(
-                            'rounded-md font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50',
-                            size === 'xs' ? 'px-2 py-0.5 text-[10px]' : 'px-3 py-1 text-xs',
-                            fill && 'px-2.5 py-1 text-[10px]',
+                            'rounded-full font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/50',
+                            size === 'xs' ? 'px-2.5 py-0.5 text-micro' : 'px-3 py-1 text-xs',
                             fullWidth && 'flex-1',
                             isActive
-                                ? (fill
-                                    ? 'bg-indigo-600 text-white shadow'
-                                    : 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm')
-                                : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200',
+                                ? 'bg-accent-600 text-white shadow-xs'
+                                : 'text-zinc-700 hover:text-zinc-900',
                             opt.disabled && 'opacity-40 pointer-events-none'
                         )}
                     >

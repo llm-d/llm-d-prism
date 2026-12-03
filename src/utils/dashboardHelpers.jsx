@@ -15,8 +15,60 @@
 import React from 'react';
 import { Zap, Cloud, FileJson, Target, ExternalLink, GitCompare } from 'lucide-react';
 import { extractAcceleratorCount } from './dataParser';
+import { METHODOLOGY } from '../components/layout/navigation.js';
 
 export { extractAcceleratorCount };
+
+// Where Home's proof cards point too: the methodology section with every sweep.
+const PROOFS_ANCHOR = 'paths';
+
+/**
+ * A well-lit path's headline result. `proof` comes from src/utils/wellLitProofs.js,
+ * the object Home's proof card renders, so the page and Home state the same
+ * number, percentile, unit and conditions. `live` (optional) is the same rule
+ * applied to the page's own live data, shown under its own conditions:
+ * { metric, upTo, claim, context, source }. A plain render helper (no hooks),
+ * so this module keeps exporting no components (fast refresh).
+ */
+export function renderWellLitProofOutcome({ proof, live, onNavigate }) {
+    const href = `?view=${METHODOLOGY.view}#${PROOFS_ANCHOR}`;
+    const go = (e) => {
+        if (!onNavigate || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+        e.preventDefault();
+        onNavigate(METHODOLOGY.view, { hash: PROOFS_ANCHOR });
+    };
+    return (
+        <div className="flex flex-col gap-2.5">
+            {proof ? (
+                <div>
+                    <div className="text-micro font-medium text-zinc-600 mb-1">Guide benchmark</div>
+                    <div className="flex items-baseline gap-1.5">
+                        {proof.upTo && <span className="text-xs text-zinc-600">up to</span>}
+                        <span className="display-title text-2xl font-bold text-emerald-600 tabular-nums leading-none">{proof.metric}</span>
+                    </div>
+                    <p className="mt-1 text-xs font-medium text-zinc-800">{proof.claim}</p>
+                    <p className="mt-0.5 text-micro leading-relaxed text-zinc-600">{proof.context}</p>
+                </div>
+            ) : (
+                <p className="text-micro text-zinc-600">The guide&apos;s data doesn&apos;t support a headline number yet.</p>
+            )}
+            {live && (
+                <div className="border-t border-zinc-200 pt-2">
+                    <div className="text-micro font-medium text-zinc-600 mb-0.5">{live.source}</div>
+                    <div className="flex items-baseline gap-1.5">
+                        {live.upTo && <span className="text-micro text-zinc-600">up to</span>}
+                        <span className="text-base font-semibold text-zinc-900 tabular-nums">{live.metric}</span>
+                        <span className="text-micro text-zinc-700">{live.claim}</span>
+                    </div>
+                    <p className="text-micro leading-relaxed text-zinc-600">{live.context}</p>
+                </div>
+            )}
+            <a href={href} onClick={go} className="text-micro font-semibold text-accent-600 hover:text-accent-700 hover:underline w-fit">
+                {METHODOLOGY.label} →
+            </a>
+        </div>
+    );
+}
 
 export const USE_CASE_META = {
     "Advanced Customer Support": "(~9k/256)",
@@ -202,8 +254,6 @@ export const getEffectiveTp = (d) => {
 export const sortBuckets = (buckets) => {
     return buckets.sort((a, b) => {
         const parse = (s) => {
-            let n = parseInt(s.replace('~', '').replace('k', '000').replace('+', ''));
-            if (s.includes('k')) n = n; 
             const numeric = parseFloat(s.replace(/[^0-9.]/g, ''));
             if (s.includes('k')) return numeric * 1000;
             return numeric;
@@ -366,9 +416,9 @@ export const getSourceTypeStyle = (type) => {
             };
         case 'Cloud':
             return {
-                bg: 'bg-cyan-100 dark:bg-cyan-950/40',
-                text: 'text-cyan-800 dark:text-cyan-400',
-                border: 'border-cyan-200 dark:border-cyan-900/30'
+                bg: 'bg-accent-950 dark:bg-accent-50/40',
+                text: 'text-accent-200 dark:text-accent-700',
+                border: 'border-accent-900 dark:border-accent-100/30'
             };
         case 'Built-in':
         default:
@@ -398,9 +448,9 @@ export const getSubmissionStatusDetails = (state) => {
         case 'unlisted':
             return {
                 label: 'Unlisted',
-                bg: 'bg-cyan-50 dark:bg-cyan-950/20',
-                text: 'text-cyan-700 dark:text-cyan-400',
-                border: 'border-cyan-200 dark:border-cyan-900/50'
+                bg: 'bg-accent-950 dark:bg-accent-50/20',
+                text: 'text-accent-300 dark:text-accent-700',
+                border: 'border-accent-900 dark:border-accent-100/50'
             };
         case 'submitted_pending_review':
             return {

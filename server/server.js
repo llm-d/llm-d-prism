@@ -118,6 +118,9 @@ app.get('/api/config', (req, res) => {
         playgroundMode: isPlaygroundMode(),
         gitCommit: gitInfo?.commit || null,
         gitDescribe: gitInfo?.display || null,
+        // Which Prism this deployment is (src/config/site.js).
+        instance: process.env.PRISM_INSTANCE === 'internal' ? 'internal' : 'public',
+        brand: process.env.PRISM_BRAND === 'prism' ? 'prism' : 'llm-d',
         agentTooling: {
             manifestUrl: '/api/results/agent',
             skillUrl: '/SKILL.md',
@@ -1075,13 +1078,20 @@ app.get('*', async (req, res) => {
         // We inject GOOGLE_API_KEY specifically as it's required for the dashboard
         // Priorities: Process Env > Build Time (already in HTML)
         const gitInfo = parseGitCommit(process.env.GIT_COMMIT);
+        // Which Prism this deployment is (src/config/site.js): instance, logo,
+        // display name and pinned reports. Unset values are left out.
         const runtimeEnv = {
             GOOGLE_API_KEY: process.env.GOOGLE_API_KEY || process.env.VITE_GOOGLE_API_KEY || process.env.REACT_APP_GOOGLE_API_KEY,
             GIT_COMMIT: gitInfo?.commit || null,
-            GIT_DESCRIBE: gitInfo?.display || null
+            GIT_DESCRIBE: gitInfo?.display || null,
+            PRISM_INSTANCE: process.env.PRISM_INSTANCE || undefined,
+            PRISM_BRAND: process.env.PRISM_BRAND || undefined,
+            PRISM_PINNED_REPORTS: process.env.PRISM_PINNED_REPORTS || undefined,
+            SITE_NAME: process.env.SITE_NAME || undefined,
         };
 
-        const scriptTag = `<script>window.env = ${JSON.stringify(runtimeEnv)};</script>`;
+        // Escape '<' so no value can close the script tag early.
+        const scriptTag = `<script>window.env = ${JSON.stringify(runtimeEnv).replace(/</g, '\\u003c')};</script>`;
 
         // Inject before </head>
         html = html.replace('</head>', `${scriptTag}</head>`);

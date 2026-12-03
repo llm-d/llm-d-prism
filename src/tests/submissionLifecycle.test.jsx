@@ -813,13 +813,13 @@ describe('Benchmark Submission Lifecycle UI & Hook Tests', () => {
                 </GitHubAuthContext.Provider>
             );
 
-            const proceedBtn = screen.getByText(/Proceed to Staging/i);
+            const proceedBtn = screen.getByText(/Save to My work|Proceed to Staging/i);
             fireEvent.click(proceedBtn);
 
             await waitFor(() => {
                 expect(onCommit).toHaveBeenCalledTimes(1);
                 expect(onCommit.mock.calls[0][0]).toHaveLength(6);
-                expect(addToast).toHaveBeenCalledWith('Successfully staged 6 runs locally.', 'success');
+                expect(addToast).toHaveBeenCalledWith(expect.stringMatching(/Saved 6 runs in this browser/i), 'success');
                 expect(onNavigate).toHaveBeenCalledWith('results-store');
             });
             unmount();
@@ -856,7 +856,7 @@ describe('Benchmark Submission Lifecycle UI & Hook Tests', () => {
                 </GitHubAuthContext.Provider>
             );
 
-            fireEvent.click(screen.getByText(/Proceed to Staging/i));
+            fireEvent.click(screen.getByText(/Save to My work|Proceed to Staging/i));
 
             await waitFor(() => {
                 expect(addToastFail).toHaveBeenCalledWith(
