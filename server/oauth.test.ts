@@ -30,7 +30,7 @@ vi.mock('./iam', () => {
     };
 });
 
-import { validateGitHubToken, buildGitHubAuthUrl, GITHUB_OAUTH_SCOPE, clearGitHubTokenCacheForTesting, oauthRouter } from './oauth';
+import { validateGitHubToken, buildGitHubAuthUrl, GITHUB_OAUTH_SCOPE, clearGitHubTokenCacheForTesting, oauthRouter, githubAdminOrg } from './oauth';
 import { validateGitHubUser, resolveAllowlistRole, isPlaygroundMode } from './iam';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -51,15 +51,19 @@ describe('buildGitHubAuthUrl', () => {
 
 describe('validateGitHubToken', () => {
     const originalFetch = globalThis.fetch;
+    const originalPrismBrand = process.env.PRISM_BRAND;
 
     beforeEach(() => {
         clearGitHubTokenCacheForTesting();
         vi.clearAllMocks();
         vi.mocked(isPlaygroundMode).mockReturnValue(false);
+        process.env.PRISM_BRAND = 'llm-d';
     });
 
     afterEach(() => {
         globalThis.fetch = originalFetch;
+        if (originalPrismBrand === undefined) delete process.env.PRISM_BRAND;
+        else process.env.PRISM_BRAND = originalPrismBrand;
     });
 
     it('does not bypass GitHub verification for mock_token_prism outside playground mode', async () => {
@@ -252,6 +256,7 @@ exit 1
 
 describe('validateGitHubToken caching (read routes)', () => {
     const originalFetch = globalThis.fetch;
+    const originalPrismBrand = process.env.PRISM_BRAND;
     const githubOk = () => vi.fn(async (url: string) => ({
         ok: true,
         status: url.includes('/memberships/') ? 404 : 200,
@@ -263,11 +268,14 @@ describe('validateGitHubToken caching (read routes)', () => {
         vi.clearAllMocks();
         vi.mocked(isPlaygroundMode).mockReturnValue(false);
         vi.mocked(validateGitHubUser).mockResolvedValue('user');
+        process.env.PRISM_BRAND = 'llm-d';
     });
 
     afterEach(() => {
         globalThis.fetch = originalFetch;
         vi.useRealTimers();
+        if (originalPrismBrand === undefined) delete process.env.PRISM_BRAND;
+        else process.env.PRISM_BRAND = originalPrismBrand;
     });
 
     it('validates afresh unless the caller opts in (routes that change data never do)', async () => {
@@ -384,5 +392,16 @@ describe('validateGitHubToken caching (read routes)', () => {
         const fetchMock = githubOk();
         globalThis.fetch = fetchMock as unknown as typeof fetch;
         await expect(validateGitHubToken('tok-1', { cached: true })).resolves.toMatchObject({ username: 'alice', permission: 'user' });
+    });
+});
+
+describe('githubAdminOrg', () => {
+    it('resolves admin org by PRISM_BRAND and PRISM_GITHUB_ADMIN_ORG', () => {
+        expect(githubAdminOrg({ PRISM_BRAND: 'llm-d', PRISM_INSTANCE: 'public' })).toBe('llm-d');
+        expect(githubAdminOrg({})).toBeNull();
+        expect(githubAdminOrg({ PRISM_BRAND: 'prism', PRISM_INSTANCE: 'internal' })).toBeNull();
+        expect(githubAdminOrg({ PRISM_BRAND: 'prism', PRISM_GITHUB_ADMIN_ORG: ' my-org ' })).toBe('my-org');
+        expect(githubAdminOrg({ PRISM_BRAND: 'llm-d', PRISM_GITHUB_ADMIN_ORG: 'other-org' })).toBe('other-org');
+        expect(githubAdminOrg({ PRISM_BRAND: 'llm-d', PRISM_GITHUB_ADMIN_ORG: '   ' })).toBe('llm-d');
     });
 });

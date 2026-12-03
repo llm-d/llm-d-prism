@@ -16,6 +16,17 @@ ALLOW_UNAUTHENTICATED="true"
 PUBLIC_URL=""
 COMMIT_SHA="${COMMIT_SHA:-}"
 RESULTS_STORE_BUCKET="${RESULTS_STORE_BUCKET:-llm-d-benchmarks}"
+# Which Prism this deployment is (src/config/site.js). Only llm-d's public
+# deployment sets PRISM_BRAND=llm-d; every other Prism shows its own mark.
+# The app itself falls back to llm-d's logo when nothing is set (dev server,
+# forks), but a deploy always says which brand it is.
+PRISM_INSTANCE="public"
+PRISM_BRAND="prism"
+PRISM_PINNED_REPORTS=""
+# Optional GitHub org whose admins approve results here. Empty: llm-d Prism
+# (PRISM_BRAND=llm-d) trusts the llm-d org; every other Prism uses only its
+# own allowlists in the IAM bucket (server/oauth.ts, server/iam.ts).
+PRISM_GITHUB_ADMIN_ORG=""
 
 # Helper function to print usage
 usage() {
@@ -31,6 +42,10 @@ usage() {
   echo "  -rsb, --results-store-bucket <NAME> Bucket name for the Results Store (default: 'llm-d-benchmarks')"
   echo "  -b, --gcs-buckets <NAMES>     Comma-separated list of GCS buckets"
   echo "  -k, --commit <SHA>            Git commit SHA to label the deployment with"
+  echo "  --instance <internal|public>  Who can get in and how results rank (default: public)"
+  echo "  --brand <llm-d|prism>         Logo: only llm-d's public Prism uses llm-d (default: prism)"
+  echo "  --pinned-reports \"<IDS>\"      Space-separated report ids pinned to Home, in order"
+  echo "  --github-admin-org <ORG>      GitHub org whose admins approve here (default: llm-d on llm-d Prism, none elsewhere)"
   echo "  --[no-]allow-unauthenticated Control whether the service is publicly accessible"
   echo "  -h, --help                    Show this help message"
   exit 1
@@ -71,6 +86,10 @@ while [[ "$#" -gt 0 ]]; do
         -b|--gcs-buckets) GCS_BUCKETS="$2"; shift ;;
         -u|--public-url) PUBLIC_URL="$2"; shift ;;
         -k|--commit) COMMIT_SHA="$2"; shift ;;
+        --instance) PRISM_INSTANCE="$2"; shift ;;
+        --brand) PRISM_BRAND="$2"; shift ;;
+        --pinned-reports) PRISM_PINNED_REPORTS="$2"; shift ;;
+        --github-admin-org) PRISM_GITHUB_ADMIN_ORG="$2"; shift ;;
         --no-allow-unauthenticated) ALLOW_UNAUTHENTICATED="false" ;;
         --allow-unauthenticated) ALLOW_UNAUTHENTICATED="true" ;;
         -h|--help) usage ;;
@@ -86,6 +105,23 @@ fi
 
 # Auto-detect git describe tag if available (captures -dirty)
 GIT_DESCRIBE=$(git describe --always --dirty 2>/dev/null || echo "")
+
+# Which Prism this is: refuse values the app would silently ignore.
+case "$PRISM_INSTANCE" in
+    internal|public) ;;
+    *) echo "Error: --instance must be 'internal' or 'public' (got '$PRISM_INSTANCE')." >&2; exit 1 ;;
+esac
+case "$PRISM_BRAND" in
+    llm-d|prism) ;;
+    *) echo "Error: --brand must be 'llm-d' or 'prism' (got '$PRISM_BRAND')." >&2; exit 1 ;;
+esac
+# A GitHub org name (it travels inside --set-env-vars, which splits on commas).
+if [ -n "$PRISM_GITHUB_ADMIN_ORG" ] && ! [[ "$PRISM_GITHUB_ADMIN_ORG" =~ ^[A-Za-z0-9-]+$ ]]; then
+    echo "Error: --github-admin-org must be a GitHub organization name (got '$PRISM_GITHUB_ADMIN_ORG')." >&2
+    exit 1
+fi
+# gcloud --set-env-vars splits on commas, so pinned ids travel space-separated.
+PRISM_PINNED_REPORTS="${PRISM_PINNED_REPORTS//,/ }"
 
 # Auto-detect API Key from .env.local if not set
 if [ -z "$GOOGLE_API_KEY" ] && [ -f ".env.local" ]; then
@@ -117,6 +153,10 @@ GITHUB_CLIENT_ID="$GITHUB_CLIENT_ID"
 GITHUB_CLIENT_SECRET="$GITHUB_CLIENT_SECRET"
 PUBLIC_URL="$PUBLIC_URL"
 ALLOW_UNAUTHENTICATED="$ALLOW_UNAUTHENTICATED"
+PRISM_INSTANCE="$PRISM_INSTANCE"
+PRISM_BRAND="$PRISM_BRAND"
+PRISM_PINNED_REPORTS="$PRISM_PINNED_REPORTS"
+PRISM_GITHUB_ADMIN_ORG="$PRISM_GITHUB_ADMIN_ORG"
 EOL
 
 IMAGE_NAME="gcr.io/$PROJECT_ID/$SERVICE_NAME"
@@ -141,7 +181,7 @@ DEPLOY_ARGS=(
   --region $REGION
   --port 8080
   --project $PROJECT_ID
-  --set-env-vars GOOGLE_CLOUD_PROJECT="$PROJECT_ID",DEFAULT_PROJECTS="${GIQ_PROJECTS:-$PROJECT_ID}",RESULTS_STORE_BUCKET="$RESULTS_STORE_BUCKET",DEFAULT_BUCKETS="${GCS_BUCKETS:-$RESULTS_STORE_BUCKET}",SITE_NAME="$SITE_NAME",GA_TRACKING_ID="$GA_TRACKING_ID",CONTACT_US_URL="$CONTACT_US_URL",GOOGLE_API_KEY="$GOOGLE_API_KEY",GITHUB_CLIENT_ID="$GITHUB_CLIENT_ID",GITHUB_CLIENT_SECRET="$GITHUB_CLIENT_SECRET",PUBLIC_URL="$PUBLIC_URL",GIT_COMMIT="${GIT_DESCRIBE:-$COMMIT_SHA}"
+  --set-env-vars GOOGLE_CLOUD_PROJECT="$PROJECT_ID",DEFAULT_PROJECTS="${GIQ_PROJECTS:-$PROJECT_ID}",RESULTS_STORE_BUCKET="$RESULTS_STORE_BUCKET",DEFAULT_BUCKETS="${GCS_BUCKETS:-$RESULTS_STORE_BUCKET}",SITE_NAME="$SITE_NAME",GA_TRACKING_ID="$GA_TRACKING_ID",CONTACT_US_URL="$CONTACT_US_URL",GOOGLE_API_KEY="$GOOGLE_API_KEY",GITHUB_CLIENT_ID="$GITHUB_CLIENT_ID",GITHUB_CLIENT_SECRET="$GITHUB_CLIENT_SECRET",PUBLIC_URL="$PUBLIC_URL",GIT_COMMIT="${GIT_DESCRIBE:-$COMMIT_SHA}",PRISM_INSTANCE="$PRISM_INSTANCE",PRISM_BRAND="$PRISM_BRAND",PRISM_PINNED_REPORTS="$PRISM_PINNED_REPORTS",PRISM_GITHUB_ADMIN_ORG="$PRISM_GITHUB_ADMIN_ORG"
 )
 
 if [ "$ALLOW_UNAUTHENTICATED" = "false" ]; then

@@ -16,6 +16,7 @@ import React from 'react';
 import { Row } from './Row';
 import { normalizeQualityModelName } from '../../utils/qualityParser';
 import { getAcceleratorCount } from '../../utils/dashboardHelpers';
+import { cn } from '../../utils/cn';
 
 // Find the baseline Y at the nearest baseline point to a target X. Used to
 // compute %diff for non-baseline points hovered on the scatter chart.
@@ -156,10 +157,12 @@ export const CustomChartTooltip = ({ active, payload, label, xLabel, yLabel, qua
                      const stageVal = (rawStage != null && rawStage !== '') ? rawStage : null;
 
                      // Format X-Value logic
+                     const safeXLabel = String(xLabel || '');
+                     const safeYLabel = String(yLabel || '');
                      const formattedXValue = (() => {
-                        const val = Number(label);
-                        if (isNaN(val)) return label;
-                        const isMs = xLabel.toLowerCase().includes('time') || xLabel.toLowerCase().includes('lat');
+                        const val = Number(effectiveLabel);
+                        if (isNaN(val)) return effectiveLabel;
+                        const isMs = safeXLabel.toLowerCase().includes('time') || safeXLabel.toLowerCase().includes('lat');
                          if (isMs && Math.abs(val) >= 1000) {
                               return (val / 1000).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' s';
                          }
@@ -204,14 +207,14 @@ export const CustomChartTooltip = ({ active, payload, label, xLabel, yLabel, qua
                             <Row label="Seq Len (I/O)" value={seqLen} />
 
                             {/* Chart Metric Rows */}
-                            <Row label={xLabel} value={formattedXValue} />
+                            <Row label={safeXLabel} value={formattedXValue} />
                             <Row
-                                label={yLabel}
+                                label={safeYLabel}
                                 value={
                                     <>
                                         {Number(entry.value).toLocaleString(undefined, { maximumFractionDigits: 2 })}
-                                        {yLabel.includes('Cost') && d.metrics?.cost?.source === 'derived_constant_product' && (
-                                            <span className="text-[10px] text-amber-500 ml-1 font-normal align-top">(Est)</span>
+                                        {safeYLabel.includes('Cost') && d.metrics?.cost?.source === 'derived_constant_product' && (
+                                            <span className="text-tiny text-amber-500 ml-1 font-normal align-top">(Est)</span>
                                         )}
                                     </>
                                 }
@@ -223,7 +226,7 @@ export const CustomChartTooltip = ({ active, payload, label, xLabel, yLabel, qua
                                 if (d.benchmarkKey === baselineBenchmarkKey) {
                                     return (
                                         <div className="flex justify-between items-center text-xs leading-tight py-0.5">
-                                            <span className="text-cyan-500 dark:text-cyan-400 font-bold uppercase tracking-wider">★ Baseline</span>
+                                            <span className="text-accent-600 font-bold uppercase tracking-wider">★ Baseline</span>
                                         </div>
                                     );
                                 }
@@ -242,7 +245,7 @@ export const CustomChartTooltip = ({ active, payload, label, xLabel, yLabel, qua
                                 return (
                                     <div className="flex justify-between items-center text-xs leading-tight py-0.5">
                                         <span className="text-slate-500 dark:text-slate-400 font-normal">vs baseline:</span>
-                                        <span className={`font-mono text-xs font-bold ${color}`}>
+                                        <span className={cn('font-mono text-xs font-bold', color)}>
                                             {diff > 0 ? '+' : ''}{diff.toFixed(1)}%
                                         </span>
                                     </div>

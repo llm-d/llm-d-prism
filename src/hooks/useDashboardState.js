@@ -72,6 +72,7 @@ export const getSharedState = () => {
             hasBenchmarksParam: params.has('benchmarks') && Boolean(params.get('benchmarks')),
             isShare: params.has('share') || params.has('models') || (params.has('benchmarks') && Boolean(params.get('benchmarks'))),
             hasExplicitChartMode: params.has('c_mode'),
+            comparisonViewMode: params.get('view_mode') || 'compare',
         };
     } catch (e) {
         console.error("Failed to parse shared state", e);
@@ -124,6 +125,7 @@ export const useDashboardState = () => {
     const [isZoomEnabled, setIsZoomEnabled] = useState(false);
     const [isLogScaleX, setIsLogScaleX] = useState(false);
     const [zoomDomain, setZoomDomain] = useState(null);
+    const [comparisonViewMode, setComparisonViewMode] = useState(initialState.comparisonViewMode || 'compare');
 
     // Panels
     const [showDataPanel, setShowDataPanel] = useState(false);
@@ -187,30 +189,6 @@ export const useDashboardState = () => {
             }
         } catch { /* ignore */ }
     }, [baselineBenchmarkKey]);
-
-    // Derive initial modelsFilter from selectedModels if modelsFilter is empty
-    const deriveInitialModelsFilter = () => {
-        if (initialState.modelsFilter && initialState.modelsFilter.size > 0) {
-            return initialState.modelsFilter;
-        }
-
-        const models = new Set();
-        if (initialState.selectedModels) {
-            initialState.selectedModels.forEach(k => {
-                if (typeof k === 'string') {
-                    if (k.includes('::')) {
-                        models.add(k.split('::')[2]); // index 2 is the model name in the new key format
-                    } else if (k.startsWith('inference-perf:') || k.startsWith('file:')) {
-                        // For legacy/file keys we can't easily extract the model without the data,
-                        // so we just rely on the user explicitly setting modelsFilter if they want to filter
-                    } else {
-                        models.add(k); // Old format where key was just the model name
-                    }
-                }
-            });
-        }
-        return models;
-    };
 
     // Active Filters
     const [activeFilters, setActiveFilters] = useState(() => {
@@ -307,6 +285,7 @@ export const useDashboardState = () => {
         if (xQualityMode && xQualityMode !== GRAPH_FILTER_DEFAULTS.x_qual) params.set('x_qual', xQualityMode);
         if (chartColorMode && chartColorMode !== GRAPH_FILTER_DEFAULTS.color_mode) params.set('color_mode', chartColorMode);
         if (lineConnectMode && lineConnectMode !== GRAPH_FILTER_DEFAULTS.conn_mode) params.set('conn_mode', lineConnectMode);
+        if (comparisonViewMode && comparisonViewMode !== 'compare') params.set('view_mode', comparisonViewMode);
         if (activeFilters.models.size > 0) [...activeFilters.models].forEach(v => params.append('f_models', v));
         if (activeFilters.hardware.size > 0) [...activeFilters.hardware].forEach(v => params.append('f_hw', v));
         if (activeFilters.tp.size > 0) [...activeFilters.tp].forEach(v => params.append('f_tp', v));
@@ -332,7 +311,7 @@ export const useDashboardState = () => {
         chartMode, tputType, costMode, latType, xAxisMax, showPerChip,
         showSelectedOnly, showPareto, showLabels, showDataLabels,
         yQualityMode, xQualityMode, chartColorMode, lineConnectMode,
-        selectedBenchmarks, activeFilters, baselineBenchmarkKey
+        selectedBenchmarks, activeFilters, baselineBenchmarkKey, comparisonViewMode
     ]);
 
     return {
@@ -369,6 +348,7 @@ export const useDashboardState = () => {
         selectedBenchmarks, setSelectedBenchmarks,
         baselineBenchmarkKey, setBaselineBenchmarkKey,
         activeFilters, setActiveFilters,
+        comparisonViewMode, setComparisonViewMode,
 
         generateShareUrl
     };

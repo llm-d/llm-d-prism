@@ -35,9 +35,13 @@ Thumbs.db
 .secrets.env
 .*.env
 .deploy_config
+# Filled-in copy of deploy/internal.env.example (private project details)
+deploy/internal.env
 vendor/
 node_modules
 
 zipline-upload.zip
 llm-d-prism.code-workspace
 private/
+scratch/
+scratch_*.json
