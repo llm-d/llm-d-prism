@@ -15,12 +15,21 @@
 import React from 'react';
 import { cn } from '../../utils/cn';
 
-export function EmptyState({ icon, title, message, action, className }) {
+export function EmptyState({ icon, title, message, description, action, className }) {
+    const renderedIcon = !icon
+        ? null
+        : React.isValidElement(icon)
+            ? icon
+            : (typeof icon === 'function' || (typeof icon === 'object' && '$$typeof' in icon))
+                ? React.createElement(icon, { className: 'h-7 w-7 mx-auto', 'aria-hidden': true })
+                : icon;
+    const bodyText = message ?? description;
+
     return (
         <div className={cn('flex flex-col items-center justify-center text-center gap-2 py-12 px-6', className)}>
-            {icon && <div className="text-slate-400 dark:text-slate-600 mb-2">{icon}</div>}
+            {renderedIcon && <div className="text-slate-400 dark:text-slate-600 mb-2">{renderedIcon}</div>}
             {title && <div className="text-sm font-bold text-theme-text">{title}</div>}
-            {message && <p className="text-xs text-theme-muted max-w-sm leading-relaxed">{message}</p>}
+            {bodyText && <p className="text-xs text-theme-muted max-w-sm leading-relaxed">{bodyText}</p>}
             {action && <div className="mt-3">{action}</div>}
         </div>
     );

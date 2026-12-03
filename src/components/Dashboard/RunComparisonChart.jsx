@@ -10,18 +10,24 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
     BarChart, Bar, Cell, CartesianGrid, ReferenceLine,
     LabelList, Tooltip,
 } from 'recharts';
-import { AlertTriangle, ChevronDown, ChevronUp } from 'lucide-react';
 import {
-    Button, ChartContainer, ChartTooltip, ChartTooltipRow, ChartXAxis, ChartYAxis,
-    CHART_SERIES, EmptyState, SafeResponsiveContainer, ToggleGroup, gridProps,
+    AlertTriangle, Share2, FileText, Download, Check, Copy, Pin,
+    Cpu, HardDrive, Zap, Layers, Activity, ChevronDown, ChevronUp, ExternalLink,
+    Sparkles
+} from 'lucide-react';
+import {
+    Button, Badge, ChartContainer, ChartTooltip, ChartTooltipRow, ChartXAxis, ChartYAxis,
+    CHART_SERIES, CHART_STATUS, EmptyState, FactCell, Modal, Panel, SafeResponsiveContainer,
+    SectionLabel, ToggleGroup, getChartTheme, gridProps,
 } from '../ui';
 import { cn } from '../../utils/cn';
 import { getEntryLabel, getCustomLabelRunId } from '../../utils/runLabel';
+import { getEffectiveTp, getRatioType, extractAcceleratorCount } from '../../utils/dashboardHelpers';
 
 // One-bar-per-run comparison chart. Metrics sit in groups, so the user picks a
 // group, then a metric, then any combination of mean / p50 / p99 — selected
@@ -138,9 +144,6 @@ const METRIC_GROUPS = [
 ];
 
 // Stable colors per stat — used for both bar fill and the legend.
-// Fixed slots from the shared chart palette, keyed by stat id so each stat
-// keeps its color no matter which stats are toggled on (hue-continuous with
-// the old blue/amber/violet hexes).
 const STAT_COLORS = {
     mean: CHART_SERIES[1], // sky
     p50:  CHART_SERIES[2], // amber
@@ -229,122 +232,258 @@ const statValue = (entry, statFn) => {
     return v === null || v === undefined || isNaN(v) ? null : v;
 };
 
-const formatVal = (v, dec) => {
-    if (v === null || v === undefined) return '—';
+const formatVal = (v, dec = 1) => {
+    if (v === null || v === undefined || isNaN(v)) return '—';
     return Number(v).toLocaleString(undefined, { maximumFractionDigits: dec });
 };
 
-const clip = (s, n) => (s.length <= n ? s : `${s.slice(0, Math.max(1, n - 1))}…`);
-
-// Runs in a sweep share their model name and differ inside the bracket, so the
-// bracket is kept whole and the model name and trailing ` · stage N · QPS` context
-// are clipped around it. Runs that differ only inside that context can still clip
-// to the same string; the caller's dedup suffix keeps them hoverable.
-const truncateLabel = (s, n = 22, keepHead = false) => {
-    if (!s || s.length <= n) return s;
-    // A stage bar's leading text is the only part that differs between its
-    // siblings, so it is kept whole and the shared remainder gives way.
-    if (keepHead) {
-        const cut = s.indexOf(' · ');
-        if (cut > 0 && cut <= n - 2) return `${s.slice(0, cut)} ·${clip(s.slice(cut + 2), n - cut - 2)}`;
+const formatTokenCount = (val) => {
+    if (!val || val <= 0) return '—';
+    if (val >= 1000) {
+        const k = val / 1000;
+        return `${k % 1 === 0 ? k.toFixed(0) : k.toFixed(1)}k`;
     }
-    const m = s.match(/^(.*?)(\s*)\[(.+)\](.*)$/);
-    if (m) {
-        const [, head, gap, inner, tail] = m;
-        const sep = head ? gap : '';
-        const room = n - inner.length - 2 - sep.length;
-        if (room >= (head ? 2 : 0)) {
-            const keptTail = clip(tail, Math.max(0, room - Math.min(head.length, 12)));
-            const keptHead = clip(head, room - keptTail.length);
-            return `${keptHead}${sep}[${inner}]${keptTail}`;
-        }
-        const budget = n - 2;
-        if (budget >= 4) return `[…${inner.slice(inner.length - budget + 1)}]`;
-    }
-    return clip(s, n);
+    return String(val);
 };
 
-const buildBenchmarkLabel = (key, sample, brv02CustomLabels, isStageBar) => {
-    const runId = getCustomLabelRunId(sample);
-    if (runId !== null) {
-        const customLabel = brv02CustomLabels?.[runId];
-        const stage = sample.workload?.stage;
-        const conc = sample.workload?.concurrency;
-        const qps = sample.workload?.target_qps;
-        const run = customLabel || getEntryLabel(sample) || 'run';
+// Comprehensive metadata extractor for a benchmark grouping
+const extractRunMetadata = (key, entries, brv02CustomLabels) => {
+    const sample = entries[0] || {};
+    const meta = sample.metadata || {};
 
-        // Stage bars of one run share every leading character, so the knob that
-        // differs leads and the run name follows; the tooltip keeps the full text.
-        if (isStageBar) {
-            const load = conc != null ? `conc ${conc}` : qps != null ? `${qps} QPS` : `stage ${stage}`;
-            return `${load} · ${run}`;
-        }
+    // 1. Model Name & Precision
+    const rawModel = sample.model_name || sample.model || 'Unknown Model';
+    const cleanModel = rawModel.replace(/\s*\[.*?\]/g, '').replace(/\s*\(.*?\)/g, '').trim();
+    const precision = sample.precision || meta.precision || 'BF16';
 
-        if (customLabel) return customLabel;
-        const parts = [run];
-        if (stage != null) parts.push(`stage ${stage}`);
-        if (qps != null) parts.push(`${qps} QPS`);
-        return parts.join(' · ');
+    // 2. Hardware & Architecture
+    let hardware = sample.hardware || meta.hardware || 'Unknown Hardware';
+    if (hardware.includes('Unknown') && meta.accelerator_type) {
+        hardware = meta.accelerator_type;
     }
-    return sample?.model_name || sample?.model || key.slice(0, 30);
+    const chips = sample.accelerator_count || meta.accelerator_count || extractAcceleratorCount(hardware);
+    const tp = getEffectiveTp(sample) || 'TP1';
+    const pdRatio = sample.pd_ratio || meta.pd_ratio || 'Aggregated';
+    const machineType = sample.machine_type || meta.machine_type || '';
+
+    // 3. Workload & Load
+    const rawIsl = sample.isl || sample.workload?.input_tokens || meta.isl || 0;
+    const rawOsl = sample.osl || sample.workload?.output_tokens || meta.osl || 0;
+    const islStr = formatTokenCount(rawIsl);
+    const oslStr = formatTokenCount(rawOsl);
+
+    const qpsVal = sample.qps || sample.metrics?.request_rate || sample.workload?.target_qps || sample.target_qps || 0;
+    const qpsStr = qpsVal > 0 ? `${Number(qpsVal).toFixed(1)} QPS` : '';
+
+    const useCase = sample.use_case || sample.workload?.use_case || getRatioType(rawIsl, rawOsl);
+    const modelServer = sample.model_server || sample.backend || sample.serving_stack || meta.model_server || meta.backend || 'vLLM';
+
+    // Custom label override if set on brv02 or results-store run
+    const customRunId = getCustomLabelRunId(sample);
+    const customLabel = (customRunId && brv02CustomLabels?.[customRunId]) || null;
+
+    // Clean, informative short labels for x-axis & tables
+    const hwShortClean = hardware.replace(/^NVIDIA\s+/i, '').replace(/Tensor\s+Parallel\s+\d+/i, '').trim();
+    const hwShort = `${chips > 1 ? `${chips}x ` : ''}${hwShortClean} (${tp})`;
+    const stageVal = sample.workload?.stage;
+    const concVal = sample.workload?.concurrency ?? sample.concurrency;
+    const stageStr = stageVal != null ? `S${stageVal}` : '';
+    const concStr = concVal != null ? `c${concVal}` : '';
+    const loadExtra = [stageStr, concStr, qpsStr].filter(Boolean).join(' · ');
+    const loadShort = `${islStr}/${oslStr}${loadExtra ? ` · ${loadExtra}` : ''}`;
+    const shortModel = customLabel || (getEntryLabel ? getEntryLabel(sample) : cleanModel) || cleanModel;
+    const fullLabel = customLabel || `${shortModel} (${precision}) | ${hwShort} | ${loadShort}`;
+
+    return {
+        key,
+        modelName: cleanModel,
+        shortModel,
+        precision,
+        hardware,
+        chips,
+        tp,
+        pdRatio,
+        machineType,
+        isl: rawIsl,
+        osl: rawOsl,
+        islStr,
+        oslStr,
+        qps: qpsVal,
+        qpsStr,
+        useCase,
+        modelServer,
+        hwShort,
+        loadShort,
+        fullLabel,
+        sample,
+        entriesCount: entries.length,
+    };
 };
 
-// Tooltip: list every selected stat for the hovered benchmark, with the
-// raw value and (if baseline set) %diff.
+// Tooltip: rich system specs (model, hardware, load) + metric stats & %diff
 const BarTooltip = ({ active, payload, metric, activeStats, baselineSet }) => {
     if (!active || !payload || !payload.length) return null;
     const d = payload[0].payload;
+    const meta = d.meta;
+
     return (
         <ChartTooltip
-            className="min-w-[220px]"
+            className="min-w-[280px] max-w-[380px]"
             title={
-                <span className="flex items-center gap-2">
-                    <span className="truncate">{d.fullLabel}</span>
-                    {d.stageCount > 1 && d.stage != null && (
-                        <span className="text-slate-400 dark:text-slate-500 text-[10px] font-normal shrink-0">
-                            stage {d.stage} of {d.stageCount}
-                        </span>
-                    )}
-                    {d.isBaseline && <span className="text-cyan-500 dark:text-cyan-400 text-[10px] font-normal shrink-0">📌 baseline</span>}
-                </span>
+                <div className="flex flex-col gap-1 pb-1.5 border-b border-zinc-200">
+                    <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-zinc-900 text-sm truncate">{meta.shortModel}</span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                            {d.stageCount > 1 && d.stage != null && (
+                                <span className="text-zinc-500 text-tiny font-mono">
+                                    stage {d.stage} of {d.stageCount}
+                                </span>
+                            )}
+                            {d.isBaseline ? (
+                                <span className="bg-accent-50 border border-accent-200 text-accent-700 text-tiny font-bold px-1.5 py-0.5 rounded shrink-0">
+                                    📌 BASELINE
+                                </span>
+                            ) : (
+                                <span className="text-zinc-500 text-tiny font-mono shrink-0">
+                                    {meta.precision}
+                                </span>
+                            )}
+                        </div>
+                    </div>
+                    {/* System specs in tooltip */}
+                    <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-micro text-zinc-700 pt-1 font-sans">
+                        <div className="flex items-center gap-1.5 truncate">
+                            <HardDrive size={11} className="text-accent-600 shrink-0" />
+                            <span className="truncate text-zinc-700" title={meta.hardware}>
+                                {meta.hwShort}
+                            </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 truncate">
+                            <Activity size={11} className="text-emerald-600 shrink-0" />
+                            <span className="truncate text-zinc-700">
+                                {meta.loadShort}
+                            </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 truncate text-tiny text-zinc-600">
+                            <Cpu size={10} className="text-purple-600 shrink-0" />
+                            <span className="truncate">{meta.modelServer}</span>
+                        </div>
+                        {meta.pdRatio && meta.pdRatio !== 'Aggregated' && (
+                            <div className="flex items-center gap-1.5 truncate text-tiny text-zinc-600">
+                                <Layers size={10} className="text-amber-600 shrink-0" />
+                                <span className="truncate">P/D: {meta.pdRatio}</span>
+                            </div>
+                        )}
+                    </div>
+                </div>
             }
         >
-            {activeStats.map(s => {
-                const raw = d[`raw_${s.id}`];
-                const diff = d[`diff_${s.id}`];
-                const isImp = d[`imp_${s.id}`];
-                const statLabel = `${metric.label}${metric.stats.length > 1 ? ` ${s.label}` : ''}`;
-                return (
-                    <ChartTooltipRow
-                        key={s.id}
-                        color={STAT_COLORS[s.id]}
-                        label={statLabel}
-                        value={
-                            <span className="flex items-baseline gap-2">
-                                <span>{formatVal(raw, metric.dec)}
-                                    {metric.unit && (
-                                        <span className="text-theme-muted text-[10px] ml-1 font-normal">{metric.unit}</span>
+            <div className="pt-2 flex flex-col gap-1.5">
+                <div className="label-caps text-zinc-500">
+                    Measured Performance ({metric.label})
+                </div>
+                {activeStats.map(s => {
+                    const raw = d[`raw_${s.id}`];
+                    const diff = d[`diff_${s.id}`];
+                    const isImp = d[`imp_${s.id}`];
+                    const statLabel = `${metric.label}${metric.stats.length > 1 ? ` (${s.label})` : ''}`;
+                    return (
+                        <ChartTooltipRow
+                            key={s.id}
+                            color={STAT_COLORS[s.id]}
+                            label={statLabel}
+                            value={
+                                <span className="flex items-baseline gap-2">
+                                    <span className="font-mono font-bold text-zinc-900">
+                                        {formatVal(raw, metric.dec)}
+                                        {metric.unit && (
+                                            <span className="text-zinc-500 text-tiny ml-1 font-normal">{metric.unit}</span>
+                                        )}
+                                    </span>
+                                    {baselineSet && diff !== null && diff !== undefined && (
+                                        <span className={cn(
+                                            'font-bold text-xs',
+                                            isImp === null ? 'text-zinc-500'
+                                                : isImp ? 'text-emerald-700'
+                                                : 'text-rose-700'
+                                        )}>
+                                            {diff > 0 ? '+' : ''}{diff.toFixed(1)}%
+                                        </span>
                                     )}
                                 </span>
-                                {baselineSet && diff !== null && diff !== undefined && (
-                                    <span className={cn(
-                                        'font-bold',
-                                        isImp === null ? 'text-slate-400'
-                                            : isImp ? 'text-emerald-500 dark:text-emerald-400'
-                                            : 'text-red-500 dark:text-red-400'
-                                    )}>
-                                        {diff > 0 ? '+' : ''}{diff.toFixed(1)}%
-                                    </span>
-                                )}
-                            </span>
-                        }
-                    />
-                );
-            })}
+                            }
+                        />
+                    );
+                })}
+            </div>
             {!baselineSet && (
-                <div className="text-[10px] text-slate-400 pt-1">no baseline · select 📌 on a run to compare</div>
+                <div className="text-tiny text-zinc-500 pt-2 border-t border-zinc-200 mt-2 flex items-center gap-1">
+                    <span>💡 Select 📌 on a run to enable relative %diff comparison</span>
+                </div>
             )}
         </ChartTooltip>
+    );
+};
+
+// Custom X-Axis Tick that renders Model, Hardware, and Load in 3 distinct lines
+const CustomXAxisTick = (props) => {
+    const { x, y, payload, plotData } = props;
+    if (!payload || x == null || y == null) return null;
+
+    // Find the matching row in plotData
+    const entry = plotData?.find(d => d.key === payload.value || d.label === payload.value);
+    if (!entry) {
+        return (
+            <g transform={`translate(${x},${y})`}>
+                <text x={0} y={0} dy={16} textAnchor="end" transform="rotate(-25)" className="fill-zinc-600 text-tiny font-mono">
+                    {String(payload.value)}
+                </text>
+            </g>
+        );
+    }
+
+    const meta = entry.meta;
+    const isBaseline = entry.isBaseline;
+
+    return (
+        <g transform={`translate(${x},${y})`}>
+            {/* Line 1: Model Name (Prominent) */}
+            <text
+                x={0}
+                y={0}
+                dy={16}
+                textAnchor="end"
+                transform="rotate(-25)"
+                className="fill-zinc-900 font-bold text-micro"
+            >
+                {isBaseline && <tspan className="fill-accent-600 font-bold">📌 </tspan>}
+                {meta.shortModel}
+            </text>
+
+            {/* Line 2: Hardware & TP (Accent) */}
+            <text
+                x={0}
+                y={0}
+                dy={30}
+                textAnchor="end"
+                transform="rotate(-25)"
+                className="fill-accent-600 font-medium text-tiny"
+            >
+                {meta.hwShort}
+            </text>
+
+            {/* Line 3: Workload & QPS (Muted) */}
+            <text
+                x={0}
+                y={0}
+                dy={44}
+                textAnchor="end"
+                transform="rotate(-25)"
+                className="fill-zinc-600 text-tiny"
+            >
+                {meta.loadShort}
+            </text>
+        </g>
     );
 };
 
@@ -354,7 +493,7 @@ export const RunComparisonChart = ({
     getBenchmarkKey,
     baselineBenchmarkKey,
     brv02CustomLabels,
-    theme,
+    setBaselineBenchmarkKey,
 }) => {
     const [groupId, setGroupId] = useState('throughput');
     const [metricId, setMetricId] = useState('output_tput');
@@ -365,24 +504,14 @@ export const RunComparisonChart = ({
     const [collapsedRuns, setCollapsedRuns] = useState(() => new Set());
     const [showChartFilters, setShowChartFilters] = useState(true);
 
-    useEffect(() => {
-        if (!baselineBenchmarkKey) setViewOverride(null);
-    }, [baselineBenchmarkKey]);
+    // Share & Spec Report Modal
+    const [isReportModalOpen, setIsReportModalOpen] = useState(false);
+    const [copySuccessToast, setCopySuccessToast] = useState(null);
+    const [showComparisonMatrix, setShowComparisonMatrix] = useState(true);
+    const [selectedScenarioKey, setSelectedScenarioKey] = useState(null);
 
     const canDiff = !!baselineBenchmarkKey;
-    const view = viewOverride ?? (canDiff ? 'diff' : 'absolute');
-
-    const toggleStat = (id) => {
-        setStatIds(prev => {
-            const next = new Set(prev);
-            if (next.has(id)) {
-                if (next.size > 1) next.delete(id); // never empty
-            } else {
-                next.add(id);
-            }
-            return next;
-        });
-    };
+    const view = canDiff ? (viewOverride ?? 'diff') : 'absolute';
 
     // Build chart data once per render, computing values and diffs for EVERY
     // stat the metric supports (cheap; lets us re-render without recomputing
@@ -449,24 +578,33 @@ export const RunComparisonChart = ({
 
     const metric = METRICS.find(m => m.id === activeMetricId) || METRICS[0];
 
-    // Stats actually visible on the chart: intersection of the user's selection
-    // with the stats this metric supports. Always at least one; default 'mean'.
-    const activeStats = useMemo(() => {
-        const visible = metric.stats.filter(s => statIds.has(s.id));
-        return visible.length > 0 ? visible : [metric.stats[0]];
+    // Stats actually visible on the chart (intersected with the active metric's supported stats)
+    const effectiveStatIds = useMemo(() => {
+        const supported = new Set(metric.stats.map(s => s.id));
+        const next = new Set([...statIds].filter(id => supported.has(id)));
+        if (next.size === 0) next.add(metric.stats[0]?.id ?? 'mean');
+        return next;
     }, [metric, statIds]);
 
-    // When the user changes metric, drop selected stat ids that the new metric
-    // doesn't expose; if nothing remains, default back to mean.
-    useEffect(() => {
-        const supported = new Set(metric.stats.map(s => s.id));
-        setStatIds(prev => {
-            const next = new Set([...prev].filter(id => supported.has(id)));
-            if (next.size === 0) next.add('mean');
+    const toggleStat = (id) => {
+        setStatIds(() => {
+            const next = new Set(effectiveStatIds);
+            if (next.has(id)) {
+                if (next.size > 1) next.delete(id); // never empty
+            } else {
+                next.add(id);
+            }
             return next;
         });
-    }, [activeMetricId]); // eslint-disable-line react-hooks/exhaustive-deps
+    };
 
+    // Stats actually visible on the chart
+    const activeStats = useMemo(() => {
+        const visible = metric.stats.filter(s => effectiveStatIds.has(s.id));
+        return visible.length > 0 ? visible : [metric.stats[0]];
+    }, [metric, effectiveStatIds]);
+
+    // Build comprehensive chart & comparison dataset
     const chartData = useMemo(() => {
         if (selectedBenchmarks.size < 2) return [];
 
@@ -488,97 +626,99 @@ export const RunComparisonChart = ({
         });
 
         const list = [];
-        const usedLabels = new Set();
         groups.forEach((entries, key) => {
-            // The bar's values come from this stage, so its label must too.
             const sample = representativeEntry(entries);
-            const isStageBar = key !== runKeyOf(key);
-            const fullLabel = buildBenchmarkLabel(key, sample, brv02CustomLabels, isStageBar);
+            const meta = extractRunMetadata(key, entries, brv02CustomLabels);
             const isBaseline = runKeyOf(key) === baselineBenchmarkKey;
-            // Recharts keys bars on `label`, so a collision makes both unhoverable.
-            const prefix = isBaseline ? '📌 ' : '';
-            let label = prefix + truncateLabel(fullLabel, 22, isStageBar);
-            for (let n = 2; usedLabels.has(label); n++) {
-                const suffix = ` (${n})`;
-                label = prefix + truncateLabel(fullLabel, 22 - suffix.length, isStageBar) + suffix;
-            }
-            usedLabels.add(label);
             const row = {
                 key,
-                fullLabel,
-                // 📌 on the x-axis tick marks the whole benchmark group as
-                // baseline — each bar's %diff is computed vs the same-stat
-                // value of THIS benchmark, so the marker belongs to the
-                // group, not any single bar.
-                label,
+                meta,
+                fullLabel: meta.fullLabel,
+                label: key, // Use key as identifier for custom tick renderer
                 isBaseline,
+                entries,
             };
             row.stage = sample?.workload?.stage ?? null;
-            row.stageCount = entries.length;
             const rk = runKeyOf(key);
             const total = runStageCount.get(rk) || 1;
+            row.stageCount = total > 1 ? total : entries.length;
             // Later stages sit lighter within the run's hue; a lone bar keeps it pure.
             row.color = shade(runHues.get(rk), total > 1 ? (stageOrder.get(key) / total) * 0.55 : 0);
-            metric.stats.forEach(s => {
-                row[`raw_${s.id}`] = statValue(sample, s.fn);
+
+            // Calculate values for all supported metrics from representative entry
+            METRICS.forEach(m => {
+                m.stats.forEach(s => {
+                    row[`${m.id}_${s.id}`] = statValue(sample, s.fn);
+                });
             });
+
+            // Map current metric values to raw_statId for Recharts
+            metric.stats.forEach(s => {
+                row[`raw_${s.id}`] = row[`${metric.id}_${s.id}`];
+            });
+
             list.push(row);
         });
 
-        // Compute %diff vs baseline for each stat.
+        // Compute %diff vs baseline for all metrics
         const baselineRow = list.find(r => r.isBaseline);
         list.forEach(r => {
+            METRICS.forEach(m => {
+                m.stats.forEach(s => {
+                    const v = r[`${m.id}_${s.id}`];
+                    const bv = baselineRow ? baselineRow[`${m.id}_${s.id}`] : null;
+                    if (r.isBaseline) {
+                        r[`${m.id}_diff_${s.id}`] = 0;
+                        r[`${m.id}_imp_${s.id}`] = null;
+                    } else if (v === null || bv === null || bv === 0) {
+                        r[`${m.id}_diff_${s.id}`] = null;
+                        r[`${m.id}_imp_${s.id}`] = null;
+                    } else {
+                        const diff = ((v - bv) / Math.abs(bv)) * 100;
+                        r[`${m.id}_diff_${s.id}`] = diff;
+                        r[`${m.id}_imp_${s.id}`] = Math.abs(diff) < 0.1 ? null
+                            : (m.higher ? diff > 0 : diff < 0);
+                    }
+                });
+            });
+
+            // Map active metric diffs for current chart view
             metric.stats.forEach(s => {
-                const v = r[`raw_${s.id}`];
-                const bv = baselineRow ? baselineRow[`raw_${s.id}`] : null;
-                if (r.isBaseline) {
-                    r[`diff_${s.id}`] = 0;
-                    r[`imp_${s.id}`] = null;
-                } else if (v === null || bv === null || bv === 0) {
-                    r[`diff_${s.id}`] = null;
-                    r[`imp_${s.id}`] = null;
-                } else {
-                    const diff = ((v - bv) / Math.abs(bv)) * 100;
-                    r[`diff_${s.id}`] = diff;
-                    r[`imp_${s.id}`] = Math.abs(diff) < 0.1 ? null
-                        : (metric.higher ? diff > 0 : diff < 0);
-                }
+                r[`diff_${s.id}`] = r[`${metric.id}_diff_${s.id}`];
+                r[`imp_${s.id}`] = r[`${metric.id}_imp_${s.id}`];
             });
         });
 
-        // Stable order: baseline first, then by mean (or first available stat) desc.
-        const sortStat = metric.stats.find(s => statIds.has(s.id))?.id ?? metric.stats[0].id;
+        // Sort: Baseline first, then by mean (or first available stat) desc
+        const sortStat = metric.stats.find(s => effectiveStatIds.has(s.id))?.id ?? metric.stats[0].id;
         return list.sort((a, b) => {
             if (a.isBaseline && !b.isBaseline) return -1;
             if (b.isBaseline && !a.isBaseline) return 1;
             return (b[`raw_${sortStat}`] ?? 0) - (a[`raw_${sortStat}`] ?? 0);
         });
-    }, [filteredBySource, selectedBenchmarks, getBenchmarkKey, metric, baselineBenchmarkKey, brv02CustomLabels, statIds, hiddenStages, collapsedRuns]);
+    }, [filteredBySource, selectedBenchmarks, getBenchmarkKey, metric, baselineBenchmarkKey, brv02CustomLabels, effectiveStatIds, hiddenStages, collapsedRuns]);
 
     if (selectedBenchmarks.size < 2) return null;
 
-    // Drop benchmarks where ALL active stats are null — they have nothing to render.
+    // Drop benchmarks where ALL active stats are null
     const plotData = chartData.filter(r =>
         activeStats.some(s => r[`raw_${s.id}`] !== null && r[`raw_${s.id}`] !== undefined)
     );
 
-    // Build bar dataKey/value pairs for the active view.
+    const activeScenarioRow = plotData.find(r => r.key === selectedScenarioKey) || plotData.find(r => r.isBaseline) || plotData[0];
+    const activeScenarioMeta = activeScenarioRow?.meta;
+
     const barKey = (statId) => view === 'diff' ? `diff_${statId}` : `raw_${statId}`;
     const hasPlotData = plotData.length >= 2;
-
-    // Single-stat selection keeps the rich on-bar labels (abs + %diff stacked);
-    // grouped bars get just the absolute value above each bar to avoid clutter.
     const showRichLabels = activeStats.length === 1;
 
-    const ABS_COLOR_DARK   = '#f8fafc';
-    const ABS_COLOR_LIGHT  = '#0f172a';
-    const BL_COLOR_DARK    = '#22d3ee';
-    const BL_COLOR_LIGHT   = '#0e7490';
-    const POS_COLOR        = '#34d399';
-    const NEG_COLOR        = '#f87171';
+    const chartTheme = getChartTheme();
+    const POS_COLOR = CHART_STATUS.good;
+    const NEG_COLOR = CHART_STATUS.critical;
+    const ABS_COLOR = chartTheme.label;
+    const NEUTRAL_COLOR = chartTheme.muted;
 
-    // LabelList content factory — bound to a specific stat so we know which
-    // value to render and which row metadata to pull for 📌 baseline / %diff.
+    // LabelList content factory
     const makeLabelRenderer = (statId) => (props) => {
         const { x, y, width, index } = props;
         if (x == null || y == null || width == null) return null;
@@ -591,18 +731,13 @@ export const RunComparisonChart = ({
         if (raw === null || raw === undefined) return null;
 
         const cx = x + width / 2;
-        const isAbove = view === 'diff'
-            ? ((diff ?? 0) >= 0)
-            : true;
 
         if (view === 'diff') {
+            const isAbove = (diff ?? 0) >= 0;
             const cy = isAbove ? y - 8 : y + 16;
-            // Baseline bar is the 0% reference — no label needed; 📌 marker
-            // is on the x-axis tick.
             if (entry.isBaseline || diff === null) return null;
             const sign = diff > 0 ? '+' : '';
-            const fill = imp === null ? (theme === 'dark' ? '#cbd5e1' : '#475569')
-                : imp ? POS_COLOR : NEG_COLOR;
+            const fill = imp === null ? NEUTRAL_COLOR : imp ? POS_COLOR : NEG_COLOR;
             return (
                 <text x={cx} y={cy} textAnchor="middle" fontSize={showRichLabels ? 13 : 10}
                       fontWeight={800} fill={fill}>
@@ -613,7 +748,6 @@ export const RunComparisonChart = ({
 
         // Absolute view
         const valStr = formatVal(raw, metric.dec);
-        const absFill = theme === 'dark' ? ABS_COLOR_DARK : ABS_COLOR_LIGHT;
 
         if (showRichLabels) {
             const TOP_Y = y - 22;
@@ -622,32 +756,30 @@ export const RunComparisonChart = ({
                 <g>
                     {canDiff && !entry.isBaseline && diff !== null && (
                         <text x={cx} y={TOP_Y} textAnchor="middle" fontSize={12} fontWeight={800}
-                              fill={imp === null ? (theme === 'dark' ? '#cbd5e1' : '#475569')
-                                  : imp ? POS_COLOR : NEG_COLOR}>
+                              fill={imp === null ? NEUTRAL_COLOR : imp ? POS_COLOR : NEG_COLOR}>
                             {diff > 0 ? '+' : ''}{diff.toFixed(1)}%
                         </text>
                     )}
                     <text x={cx} y={ABS_Y} textAnchor="middle" fontSize={12} fontWeight={700}
-                          fill={absFill}>
+                          fill={ABS_COLOR}>
                         {valStr}
                     </text>
                 </g>
             );
         }
 
-        // Grouped: small abs value + small %diff above each sub-bar.
+        // Grouped bars
         const showDiffLabel = canDiff && !entry.isBaseline && diff !== null;
         return (
             <g>
                 {showDiffLabel && (
                     <text x={cx} y={y - 16} textAnchor="middle" fontSize={10} fontWeight={800}
-                          fill={imp === null ? (theme === 'dark' ? '#cbd5e1' : '#475569')
-                              : imp ? POS_COLOR : NEG_COLOR}>
+                          fill={imp === null ? NEUTRAL_COLOR : imp ? POS_COLOR : NEG_COLOR}>
                         {diff > 0 ? '+' : ''}{diff.toFixed(1)}%
                     </text>
                 )}
                 <text x={cx} y={y - 4} textAnchor="middle" fontSize={10} fontWeight={700}
-                      fill={absFill}>
+                      fill={ABS_COLOR}>
                     {valStr}
                 </text>
             </g>
@@ -662,192 +794,493 @@ export const RunComparisonChart = ({
         ? `Δ ${metricLabelFull} vs baseline (%)`
         : `${metric.label}${metric.unit ? ` (${metric.unit})` : ''}`;
 
-    const activeClass = (kind) => kind === 'cyan'
-        ? 'bg-cyan-600 text-white shadow-sm'
-        : kind === 'emerald'
-            ? 'bg-emerald-600 text-white shadow-sm'
-            : kind === 'purple'
-                ? 'bg-purple-600 text-white shadow-sm'
-                : 'bg-blue-600 text-white shadow-sm';
+    // Generate Shareable Markdown Report
+    const generateMarkdownReport = () => {
+        const baselineRow = chartData.find(r => r.isBaseline);
+        const dateStr = new Date().toISOString().split('T')[0];
+
+        const configRows = chartData.map(r => {
+            const m = r.meta;
+            const prefix = r.isBaseline ? '📌 **Baseline**' : `Run`;
+            return `| ${prefix} | **${m.modelName}** | \`${m.precision}\` | ${m.hardware} | ${m.chips} chips (${m.tp}) | ${m.islStr} / ${m.oslStr} (${m.useCase}) | ${m.qpsStr || '—'} | ${m.modelServer} |`;
+        }).join('\n');
+
+        const perfRows = chartData.map(r => {
+            const m = r.meta;
+            const tput = formatVal(r['output_tput_mean'], 0);
+            const ttftMean = formatVal(r['ttft_mean'], 1);
+            const ttftP99 = formatVal(r['ttft_p99'], 1);
+            const tpotMean = formatVal(r['tpot_mean'], 2);
+            const tpotP99 = formatVal(r['tpot_p99'], 2);
+            const itl = formatVal(r['itl_mean'], 2);
+            const diffVal = r[`diff_mean`];
+            const diffStr = r.isBaseline ? 'Baseline (0.0%)'
+                : (diffVal !== null && diffVal !== undefined
+                    ? `${diffVal > 0 ? '+' : ''}${diffVal.toFixed(1)}% (${r.imp_mean ? 'Faster' : 'Slower'})`
+                    : '—');
+
+            return `| ${r.isBaseline ? '📌 ' : ''}**${m.shortModel}** | ${tput} tok/s | ${ttftMean} ms / ${ttftP99} ms | ${tpotMean} ms / ${tpotP99} ms | ${itl} ms | **${diffStr}** |`;
+        }).join('\n');
+
+        return `### 📊 llm-d-prism Benchmark Comparison Report
+**Date:** ${dateStr}  
+**Active Metric:** ${metric.label} (${activeStatsLabel})  
+**Baseline:** ${baselineRow ? `${baselineRow.meta.shortModel} on ${baselineRow.meta.hwShort}` : 'No baseline selected'}
+
+#### 1. Hardware, Model & Workload Specifications
+| Status | Model | Precision | Hardware | Accelerator Count & TP | Workload (ISL / OSL) | Load (QPS) | Serving Stack |
+|:---|:---|:---|:---|:---|:---|:---|:---|
+${configRows}
+
+#### 2. Measured Performance Results
+| Run / Configuration | Output Throughput | TTFT (Mean / P99) | TPOT (Mean / P99) | ITL (Mean) | Δ% vs Baseline (${metric.label}) |
+|:---|:---|:---|:---|:---|:---|
+${perfRows}
+
+---
+*Generated via [llm-d-prism Benchmark Browser](${window.location.href})*`;
+    };
+
+    // Generate CSV export
+    const generateCsvContent = () => {
+        const headers = [
+            'Run_Type', 'Model_Name', 'Precision', 'Hardware', 'Accelerator_Count', 'TP', 'P_D_Ratio',
+            'ISL', 'OSL', 'Workload_Type', 'Target_QPS', 'Serving_Stack',
+            'Output_Tput_tok_s', 'TTFT_Mean_ms', 'TTFT_P50_ms', 'TTFT_P99_ms',
+            'TPOT_Mean_ms', 'TPOT_P50_ms', 'TPOT_P99_ms', 'ITL_Mean_ms', 'E2E_Latency_ms',
+            'Diff_Vs_Baseline_Pct'
+        ];
+
+        const rows = chartData.map(r => {
+            const m = r.meta;
+            const diff = r['diff_mean'] !== null && r['diff_mean'] !== undefined ? r['diff_mean'].toFixed(2) : '';
+            return [
+                r.isBaseline ? 'Baseline' : 'Comparison',
+                `"${m.modelName}"`,
+                m.precision,
+                `"${m.hardware}"`,
+                m.chips,
+                m.tp,
+                m.pdRatio,
+                m.isl,
+                m.osl,
+                `"${m.useCase}"`,
+                m.qps || '',
+                `"${m.modelServer}"`,
+                r['output_tput_mean'] ?? '',
+                r['ttft_mean'] ?? '',
+                r['ttft_p50'] ?? '',
+                r['ttft_p99'] ?? '',
+                r['tpot_mean'] ?? '',
+                r['tpot_p50'] ?? '',
+                r['tpot_p99'] ?? '',
+                r['itl_mean'] ?? '',
+                r['e2e_mean'] ?? '',
+                diff
+            ].join(',');
+        });
+
+        return [headers.join(','), ...rows].join('\n');
+    };
+
+    const handleCopyMarkdown = () => {
+        const md = generateMarkdownReport();
+        navigator.clipboard.writeText(md).then(() => {
+            setCopySuccessToast('Markdown summary copied to clipboard!');
+            setTimeout(() => setCopySuccessToast(null), 3000);
+        }).catch(() => {
+            setCopySuccessToast('Failed to copy to clipboard');
+            setTimeout(() => setCopySuccessToast(null), 3000);
+        });
+    };
+
+    const handleDownloadCsv = () => {
+        const csv = generateCsvContent();
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.setAttribute('href', url);
+        link.setAttribute('download', `prism_run_comparison_${new Date().toISOString().split('T')[0]}.csv`);
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        setCopySuccessToast('CSV comparison file exported!');
+        setTimeout(() => setCopySuccessToast(null), 3000);
+    };
 
     const baseTogglesClass = 'px-3 py-1 text-xs font-medium rounded-md transition-all';
-    const inactiveToggleClass = 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700/50';
+    const inactiveToggleClass = 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/50';
+
+    const activeClass = (tone) => {
+        if (tone === 'purple') return 'bg-purple-600 text-white shadow-sm';
+        if (tone === 'emerald') return 'bg-emerald-600 text-white shadow-sm';
+        return 'bg-accent-600 text-white shadow-sm';
+    };
 
     return (
         <ChartContainer
-            title="Run Comparison"
+            title={
+                <div className="flex items-center gap-2">
+                    <span className="font-bold text-zinc-900">Run Comparison &amp; System Benchmark Matrix</span>
+                    <Badge tone="brand" size="xs">
+                        {plotData.length} runs selected
+                    </Badge>
+                </div>
+            }
             actions={
-                <Button variant="secondary" size="sm" onClick={() => setShowChartFilters(v => !v)}>
-                    Filters
-                    {showChartFilters ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                </Button>
+                <div className="flex items-center gap-2 flex-wrap">
+                    <Button
+                        variant="secondary"
+                        size="xs"
+                        onClick={() => setShowChartFilters(v => !v)}
+                    >
+                        Filters
+                        {showChartFilters ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                    </Button>
+
+                    {/* Share & Export Toolbar */}
+                    <Button
+                        variant="secondary"
+                        size="xs"
+                        onClick={handleCopyMarkdown}
+                        className="flex items-center gap-1"
+                        title="Copy formatted Markdown comparison report with Model, Hardware, Load, and Metrics"
+                    >
+                        <Copy size={12} className="text-accent-600" />
+                        <span>Copy Markdown</span>
+                    </Button>
+
+                    <Button
+                        variant="secondary"
+                        size="xs"
+                        onClick={handleDownloadCsv}
+                        className="flex items-center gap-1"
+                        title="Download complete comparison data as CSV"
+                    >
+                        <Download size={12} className="text-emerald-600" />
+                        <span>Export CSV</span>
+                    </Button>
+
+                    <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => setIsReportModalOpen(true)}
+                        className="flex items-center gap-1"
+                        title="Preview generated comparison report"
+                    >
+                        <FileText size={12} />
+                        <span>Preview Report</span>
+                    </Button>
+
+                    {copySuccessToast && (
+                        <div className="text-xs text-emerald-700 font-bold animate-in fade-in flex items-center gap-1">
+                            <Check size={13} /> {copySuccessToast}
+                        </div>
+                    )}
+                </div>
             }
         >
+            {/* ROW 1: Benchmark Scenario & Primary Outcomes (Matching Well-Lit Dashboards) */}
+            {activeScenarioMeta && (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 mb-4">
+                    {/* CARD 1: Benchmark Scenario Card (col-span-8) */}
+                    <div className="lg:col-span-8 border border-slate-800/80 rounded-xl bg-gradient-to-br from-slate-900 via-slate-900/60 to-slate-950 p-3.5 flex flex-col justify-between shadow-lg relative overflow-hidden">
+                        <div className="absolute -top-12 -left-12 w-32 h-32 bg-sky-500/5 rounded-full blur-2xl pointer-events-none" />
+                        
+                        <div className="mb-2.5 flex justify-between items-center flex-wrap gap-2">
+                            <SectionLabel tone="sky" className="text-micro">
+                                Benchmark scenario {activeScenarioRow?.isBaseline ? '· 📌 Baseline Run' : ''}
+                            </SectionLabel>
+                            
+                            {/* Interactive Run Selector Chips */}
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="label-caps text-slate-400 mr-1">Inspect Specs:</span>
+                                {plotData.map((row) => (
+                                    <button
+                                        key={row.key}
+                                        onClick={() => setSelectedScenarioKey(row.key)}
+                                        className={cn(
+                                            'text-tiny font-mono px-2 py-0.5 rounded-md transition-all flex items-center gap-1 border',
+                                            (activeScenarioRow?.key === row.key)
+                                                ? 'bg-sky-500/20 border-sky-500/50 text-sky-300 font-bold shadow-sm'
+                                                : 'bg-slate-800/60 border-slate-700/60 text-slate-400 hover:text-slate-200'
+                                        )}
+                                    >
+                                        {row.isBaseline && <span className="text-accent-700 font-bold">📌</span>}
+                                        <span className="truncate max-w-[120px]">{row.meta.shortModel}</span>
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+
+                        <div className="grid grid-cols-12 gap-2">
+                            {/* Column 1: Infra layer */}
+                            <div className="flex flex-col gap-2 col-span-4 border-r border-slate-800/60 pr-2">
+                                <div className="label-caps text-slate-400 truncate flex items-center gap-1">
+                                    <HardDrive size={11} className="text-accent-700" /> Infra layer
+                                </div>
+                                <div className="flex flex-col gap-1.5 text-xs">
+                                    <FactCell label="Accelerator" value={activeScenarioMeta.hardware} />
+                                    <FactCell label="Parallelism / TP" value={`${activeScenarioMeta.chips} chips · ${activeScenarioMeta.tp}`} />
+                                    <FactCell label="Machine Type" value={activeScenarioMeta.machineType || 'GKE / Cloud Compute'} />
+                                </div>
+                            </div>
+
+                            {/* Column 2: Model serving */}
+                            <div className="flex flex-col gap-2 col-span-4 border-r border-slate-800/60 pr-2">
+                                <div className="label-caps text-slate-400 truncate flex items-center gap-1">
+                                    <Cpu size={11} className="text-purple-400" /> Model serving
+                                </div>
+                                <div className="flex flex-col gap-1.5 text-xs">
+                                    <FactCell label="Model & Precision" value={`${activeScenarioMeta.modelName} (${activeScenarioMeta.precision})`} />
+                                    <FactCell label="Engine / Stack" value={activeScenarioMeta.modelServer} />
+                                    <FactCell label="P/D Strategy" value={activeScenarioMeta.pdRatio || 'Aggregated'} />
+                                </div>
+                            </div>
+
+                            {/* Column 3: Workload & Load */}
+                            <div className="flex flex-col gap-2 col-span-4">
+                                <div className="label-caps text-slate-400 truncate flex items-center gap-1">
+                                    <Activity size={11} className="text-emerald-400" /> Workload & Load
+                                </div>
+                                <div className="flex flex-col gap-1.5 text-xs">
+                                    <FactCell label="Workload Type" value={activeScenarioMeta.useCase} />
+                                    <FactCell label="Context (ISL / OSL)" value={`${activeScenarioMeta.islStr} / ${activeScenarioMeta.oslStr}`} />
+                                    <FactCell label="Target Load" value={activeScenarioMeta.qpsStr || 'Dynamic / Sweep QPS'} />
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* CARD 2: Primary comparison outcomes (col-span-4) */}
+                    <Panel padding="sm" className="lg:col-span-4 flex flex-col justify-between relative overflow-hidden group hover:border-emerald-500/30 transition-all bg-slate-900/60 border border-slate-800/80">
+                        <SectionLabel tone="emerald" className="text-micro">Primary comparison outcomes</SectionLabel>
+                        <div className="grid grid-cols-1 gap-1.5 font-sans text-xs mt-1.5">
+                            <div className="bg-slate-800/40 border border-slate-700/50 rounded-lg px-2.5 py-2 flex justify-between items-center transition-all hover:border-emerald-500/40">
+                                <div className="min-w-0 pr-2">
+                                    <h3 className="text-xs font-semibold text-slate-400 uppercase tracking-wider truncate">Output Throughput</h3>
+                                    <div className="text-tiny text-slate-500 font-normal uppercase truncate">(tokens/sec · higher is better)</div>
+                                </div>
+                                <div className="text-right shrink-0">
+                                    <div className="text-sm font-black font-mono text-emerald-400">
+                                        {formatVal(activeScenarioRow?.['output_tput_mean'], 0)} <span className="text-tiny font-normal text-slate-400">tok/s</span>
+                                    </div>
+                                    {canDiff && !activeScenarioRow?.isBaseline && activeScenarioRow?.['output_tput_diff_mean'] != null && (
+                                        <div className={cn('text-tiny font-bold', activeScenarioRow?.['output_tput_imp_mean'] ? 'text-emerald-400' : 'text-rose-400')}>
+                                            {activeScenarioRow['output_tput_diff_mean'] > 0 ? '+' : ''}{activeScenarioRow['output_tput_diff_mean'].toFixed(1)}% vs bl
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+
+                            <div className="bg-slate-800/40 border border-slate-700/50 rounded-lg px-2.5 py-2 flex justify-between items-center transition-all hover:border-sky-500/40">
+                                <div className="min-w-0 pr-2">
+                                    <h3 className="text-xs font-semibold text-slate-400 uppercase tracking-wider truncate">TTFT (Latency)</h3>
+                                    <div className="text-tiny text-slate-500 font-normal uppercase truncate">(time to first token · mean)</div>
+                                </div>
+                                <div className="text-right shrink-0">
+                                    <div className="text-sm font-black font-mono text-sky-400">
+                                        {formatVal(activeScenarioRow?.['ttft_mean'], 1)} <span className="text-tiny font-normal text-slate-400">ms</span>
+                                    </div>
+                                    {canDiff && !activeScenarioRow?.isBaseline && activeScenarioRow?.['ttft_diff_mean'] != null && (
+                                        <div className={cn('text-tiny font-bold', activeScenarioRow?.['ttft_imp_mean'] ? 'text-emerald-400' : 'text-rose-400')}>
+                                            {activeScenarioRow['ttft_diff_mean'] > 0 ? '+' : ''}{activeScenarioRow['ttft_diff_mean'].toFixed(1)}% vs bl
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+
+                            <div className="bg-slate-800/40 border border-slate-700/50 rounded-lg px-2.5 py-2 flex justify-between items-center transition-all hover:border-purple-500/40">
+                                <div className="min-w-0 pr-2">
+                                    <h3 className="text-xs font-semibold text-slate-400 uppercase tracking-wider truncate">TPOT (Generation)</h3>
+                                    <div className="text-tiny text-slate-500 font-normal uppercase truncate">(time per output token)</div>
+                                </div>
+                                <div className="text-right shrink-0">
+                                    <div className="text-sm font-black font-mono text-purple-400">
+                                        {formatVal(activeScenarioRow?.['tpot_mean'], 2)} <span className="text-tiny font-normal text-slate-400">ms</span>
+                                    </div>
+                                    {canDiff && !activeScenarioRow?.isBaseline && activeScenarioRow?.['tpot_diff_mean'] != null && (
+                                        <div className={cn('text-tiny font-bold', activeScenarioRow?.['tpot_imp_mean'] ? 'text-emerald-400' : 'text-rose-400')}>
+                                            {activeScenarioRow['tpot_diff_mean'] > 0 ? '+' : ''}{activeScenarioRow['tpot_diff_mean'].toFixed(1)}% vs bl
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        </div>
+                    </Panel>
+                </div>
+            )}
             {plotData.length > 20 && (
                 <div className="mb-4 p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl text-amber-400 text-xs flex items-start gap-2.5 leading-relaxed font-sans">
                     <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                     <div>
-                        <span className="font-bold">Visual Density Warning:</span> Comparing {plotData.length} runs. Bar charts are optimized for comparing fewer than 20 runs. For larger datasets, we recommend using the <span className="font-semibold text-cyan-400">Scatter Trade-offs</span> view to identify Pareto-optimal configurations.
+                        <span className="font-bold">Visual Density Warning:</span> Comparing {plotData.length} runs. Bar charts are optimized for comparing fewer than 20 runs. Use the table below or the <span className="font-semibold text-accent-700">Scatter Trade-offs</span> view for large sweeps.
                     </div>
                 </div>
             )}
+
+            {/* Toggle row */}
             {/* Toggle row */}
             {showChartFilters && (
-                <div className="flex items-center gap-3 flex-wrap mb-4">
-                    {availableGroups.length > 1 && (
-                        <div className="flex items-center gap-2">
-                            <span className="text-[10px] text-slate-700 dark:text-slate-500 font-bold uppercase tracking-wider">Group</span>
-                            <ToggleGroup
-                                options={availableGroups.map(g => ({ value: g.id, label: g.label }))}
-                                value={activeGroupId}
-                                onChange={setGroupId}
-                                aria-label="Metric group"
-                                className="flex-wrap"
-                            />
-                        </div>
-                    )}
+                <div className="flex items-center justify-between gap-3 flex-wrap mb-4 bg-slate-900/40 p-2.5 rounded-xl border border-slate-800/80">
+                    <div className="flex items-center gap-3 flex-wrap">
+                        {availableGroups.length > 1 && (
+                            <div className="flex items-center gap-2">
+                                <span className="label-caps text-slate-400">Group</span>
+                                <ToggleGroup
+                                    options={availableGroups.map(g => ({ value: g.id, label: g.label }))}
+                                    value={activeGroupId}
+                                    onChange={setGroupId}
+                                    aria-label="Metric group"
+                                    className="flex-wrap"
+                                />
+                            </div>
+                        )}
 
-                    {groupMetrics.length > 0 && (
-                        <div className="flex items-center gap-2">
-                            <span className="text-[10px] text-slate-700 dark:text-slate-500 font-bold uppercase tracking-wider">Metric</span>
-                            <ToggleGroup
-                                options={groupMetrics.map(opt => ({ value: opt.id, label: opt.label }))}
-                                value={activeMetricId}
-                                onChange={setMetricId}
-                                className="flex-wrap"
-                            />
-                        </div>
-                    )}
+                        {groupMetrics.length > 0 && (
+                            <div className="flex items-center gap-2">
+                                <span className="label-caps text-slate-400">Metric</span>
+                                <ToggleGroup
+                                    options={groupMetrics.map(opt => ({ value: opt.id, label: opt.label }))}
+                                    value={activeMetricId}
+                                    onChange={setMetricId}
+                                    className="flex-wrap"
+                                />
+                            </div>
+                        )}
 
-                    {sweeps.map(({ key, stages }) => {
-                        const collapsed = collapsedRuns.has(key);
-                        const shown = stages.filter(e => !hiddenStages.has(stageKey(key, e))).length;
-                        return (
-                            <div key={key} className="flex items-center gap-1 bg-slate-50 dark:bg-slate-800/50 p-2 rounded-lg border border-slate-200 dark:border-slate-700/50">
-                                <span className="text-[10px] text-slate-700 dark:text-slate-500 font-bold uppercase tracking-wider mr-1">Stages</span>
-                                <div className="h-4 w-px bg-slate-300 dark:bg-slate-700 mr-1" />
-                                <button
-                                    onClick={() => setCollapsedRuns(prev => {
-                                        const next = new Set(prev);
-                                        if (next.has(key)) next.delete(key); else next.add(key);
-                                        return next;
+                        {sweeps.map(({ key, stages }) => {
+                            const collapsed = collapsedRuns.has(key);
+                            const shown = stages.filter(e => !hiddenStages.has(stageKey(key, e))).length;
+                            return (
+                                <div key={key} className="flex items-center gap-1 bg-slate-800/60 p-1.5 rounded-lg border border-slate-700/60">
+                                    <span className="label-caps text-slate-400 mr-1">Stages</span>
+                                    <div className="h-4 w-px bg-slate-700 mr-1" />
+                                    <button
+                                        onClick={() => setCollapsedRuns(prev => {
+                                            const next = new Set(prev);
+                                            if (next.has(key)) next.delete(key); else next.add(key);
+                                            return next;
+                                        })}
+                                        title={collapsed ? 'Show each stage as its own bar' : 'Combine the stages into one bar'}
+                                        className={cn(baseTogglesClass, collapsed ? activeClass('purple') : inactiveToggleClass)}
+                                    >
+                                        {collapsed ? 'Combined' : 'Split'}
+                                    </button>
+                                    {!collapsed && stages.map(entry => {
+                                        const sk = stageKey(key, entry);
+                                        const isOn = !hiddenStages.has(sk);
+                                        const load = entry.workload?.concurrency ?? entry.workload?.target_qps;
+                                        return (
+                                            <button
+                                                key={sk}
+                                                onClick={() => setHiddenStages(prev => {
+                                                    const next = new Set(prev);
+                                                    if (next.has(sk)) next.delete(sk);
+                                                    else if (shown > 1) next.add(sk);
+                                                    return next;
+                                                })}
+                                                title={isOn && shown === 1 ? 'Keep at least one stage' : `Stage ${entry.workload?.stage}${load != null ? ` · ${load}` : ''}`}
+                                                className={cn(baseTogglesClass, isOn ? activeClass('cyan') : inactiveToggleClass)}
+                                            >
+                                                {entry.workload?.stage}
+                                            </button>
+                                        );
                                     })}
-                                    title={collapsed ? 'Show each stage as its own bar' : 'Combine the stages into one bar'}
-                                    className={cn(baseTogglesClass, collapsed ? activeClass('purple') : inactiveToggleClass)}
-                                >
-                                    {collapsed ? 'Combined' : 'Split'}
-                                </button>
-                                {!collapsed && stages.map(entry => {
-                                    const sk = stageKey(key, entry);
-                                    const isOn = !hiddenStages.has(sk);
-                                    const load = entry.workload?.concurrency ?? entry.workload?.target_qps;
+                                </div>
+                            );
+                        })}
+
+                        {metric.stats.length > 1 && (
+                            <div className="flex items-center gap-1 bg-slate-800/60 p-1.5 rounded-lg border border-slate-700/60">
+                                <span className="label-caps text-slate-400 mr-1">Stat</span>
+                                <div className="h-4 w-px bg-slate-700 mr-1" />
+                                {metric.stats.map(opt => {
+                                    const isOn = effectiveStatIds.has(opt.id);
                                     return (
                                         <button
-                                            key={sk}
-                                            onClick={() => setHiddenStages(prev => {
-                                                const next = new Set(prev);
-                                                if (next.has(sk)) next.delete(sk);
-                                                else if (shown > 1) next.add(sk);
-                                                return next;
-                                            })}
-                                            title={isOn && shown === 1 ? 'Keep at least one stage' : `Stage ${entry.workload?.stage}${load != null ? ` · ${load}` : ''}`}
-                                            className={cn(baseTogglesClass, isOn ? activeClass('cyan') : inactiveToggleClass)}
+                                            key={opt.id}
+                                            onClick={() => toggleStat(opt.id)}
+                                            title={isOn && effectiveStatIds.size === 1 ? 'Keep at least one stat' : ''}
+                                            className={cn(
+                                                baseTogglesClass,
+                                                'flex items-center gap-1.5',
+                                                isOn ? activeClass('purple') : inactiveToggleClass
+                                            )}
                                         >
-                                            {entry.workload?.stage}
+                                            <span
+                                                className="w-2 h-2 rounded-sm"
+                                                style={{ background: STAT_COLORS[opt.id], opacity: isOn ? 1 : 0.45 }}
+                                            />
+                                            {opt.label}
                                         </button>
                                     );
                                 })}
                             </div>
-                        );
-                    })}
+                        )}
 
-                    {metric.stats.length > 1 && (
-                        <div className="flex items-center gap-1 bg-slate-50 dark:bg-slate-800/50 p-2 rounded-lg border border-slate-200 dark:border-slate-700/50">
-                            <span className="text-[10px] text-slate-700 dark:text-slate-500 font-bold uppercase tracking-wider mr-1">Stat</span>
-                            <div className="h-4 w-px bg-slate-300 dark:bg-slate-700 mr-1" />
-                            {metric.stats.map(opt => {
-                                const isOn = statIds.has(opt.id);
-                                return (
-                                    <button
-                                        key={opt.id}
-                                        onClick={() => toggleStat(opt.id)}
-                                        title={isOn && statIds.size === 1 ? 'Keep at least one stat' : ''}
-                                        className={cn(
-                                            baseTogglesClass,
-                                            'flex items-center gap-1.5',
-                                            isOn ? activeClass('purple') : inactiveToggleClass
-                                        )}
-                                    >
-                                        <span
-                                            className="w-2 h-2 rounded-sm"
-                                            style={{ background: STAT_COLORS[opt.id], opacity: isOn ? 1 : 0.45 }}
-                                        />
-                                        {opt.label}
-                                    </button>
-                                );
-                            })}
+                        <div className="flex items-center gap-1 bg-slate-800/60 p-1.5 rounded-lg border border-slate-700/60">
+                            <span className="label-caps text-slate-400 mr-1">View</span>
+                            <div className="h-4 w-px bg-slate-700 mr-1" />
+                            <button
+                                onClick={() => setViewOverride('absolute')}
+                                className={cn(baseTogglesClass, view === 'absolute' ? activeClass('emerald') : inactiveToggleClass)}
+                            >
+                                Absolute
+                            </button>
+                            <button
+                                onClick={() => canDiff && setViewOverride('diff')}
+                                disabled={!canDiff}
+                                title={canDiff ? '' : 'Select a baseline (📌) on a row to enable relative Δ% view'}
+                                className={cn(
+                                    baseTogglesClass,
+                                    !canDiff
+                                        ? 'text-slate-600 cursor-not-allowed opacity-50'
+                                        : view === 'diff'
+                                            ? activeClass('cyan')
+                                            : inactiveToggleClass
+                                )}
+                            >
+                                Δ% vs baseline
+                            </button>
                         </div>
-                    )}
+                    </div>
 
-                    <div className="flex items-center gap-1 bg-slate-50 dark:bg-slate-800/50 p-2 rounded-lg border border-slate-200 dark:border-slate-700/50">
-                        <span className="text-[10px] text-slate-700 dark:text-slate-500 font-bold uppercase tracking-wider mr-1">View</span>
-                        <div className="h-4 w-px bg-slate-300 dark:bg-slate-700 mr-1" />
+                    <div className="flex items-center gap-2">
                         <button
-                            onClick={() => setViewOverride('absolute')}
-                            className={cn(baseTogglesClass, view === 'absolute' ? activeClass('emerald') : inactiveToggleClass)}
+                            onClick={() => setShowComparisonMatrix(!showComparisonMatrix)}
+                            className="text-xs text-slate-400 hover:text-accent-700 flex items-center gap-1 px-2 py-1 rounded hover:bg-slate-800 transition-colors"
                         >
-                            Absolute
-                        </button>
-                        <button
-                            onClick={() => canDiff && setViewOverride('diff')}
-                            disabled={!canDiff}
-                            title={canDiff ? '' : 'Set a baseline (📌) on a row in the table to enable Δ% view'}
-                            className={cn(
-                                baseTogglesClass,
-                                !canDiff
-                                    ? 'text-slate-600 cursor-not-allowed opacity-50'
-                                    : view === 'diff'
-                                        ? activeClass('cyan')
-                                        : inactiveToggleClass
-                            )}
-                        >
-                            Δ% vs baseline
+                            <span>{showComparisonMatrix ? 'Hide' : 'Show'} System Specs Table</span>
+                            {showComparisonMatrix ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                         </button>
                     </div>
                 </div>
             )}
 
-            <div className="h-[260px] overflow-x-auto overflow-y-hidden">
+            {/* Main Bar Chart Viewport with Generous Height & Dynamic Width */}
+            <div className="h-[400px] overflow-x-auto overflow-y-hidden border border-zinc-200 rounded-xl bg-white p-2">
                 {hasPlotData ? (
-                    <div style={{ minWidth: `${Math.max(680, plotData.length * 48)}px`, height: '100%' }}>
+                    <div style={{ minWidth: `${Math.max(760, plotData.length * (activeStats.length * 48 + 90))}px`, height: '100%' }}>
                         <SafeResponsiveContainer width="100%" height="100%">
                             <BarChart
-                                // Recharts caches per-bar layout by registration order, so
-                                // toggling a stat on/off after others were registered can leave
-                                // the new bar appended at the right of every group regardless
-                                // of JSX order. Re-keying on the active stat set forces a clean
-                                // remount that always renders bars in metric.stats order.
                                 key={activeStats.map(s => s.id).join(',')}
                                 data={plotData}
-                                margin={{ top: 44, right: 20, left: 30, bottom: 60 }}
-                                barGap={2}
+                                margin={{ top: 36, right: 30, left: 36, bottom: 100 }}
+                                barGap={3}
                             >
-                                <CartesianGrid {...gridProps()} opacity={0.3} vertical={false} />
+                                <CartesianGrid {...gridProps()} opacity={0.25} vertical={false} />
                                 <ChartXAxis
                                     dataKey="label"
                                     type="category"
                                     interval={0}
-                                    height={60}
-                                    angle={-15}
-                                    textAnchor="end"
-                                    label={null}
-                                    // ChartXAxis defaults to a numeric tickFormatter, which turns
-                                    // category strings into NaN. Override with identity.
+                                    height={95}
+                                    tick={<CustomXAxisTick plotData={plotData} />}
                                     tickFormatter={(v) => v}
                                 />
                                 <ChartYAxis
                                     label={yLabel}
-                                    width={68}
+                                    width={72}
                                     tickFormatter={(v) => view === 'diff'
                                         ? `${v > 0 ? '+' : ''}${v}%`
                                         : (Math.abs(v) >= 1000
@@ -861,7 +1294,7 @@ export const RunComparisonChart = ({
                                 {view === 'diff' && (
                                     <ReferenceLine
                                         y={0}
-                                        stroke={theme === 'dark' ? '#22d3ee' : '#0891b2'}
+                                        stroke={CHART_SERIES[1]}
                                         strokeWidth={1.5}
                                         strokeDasharray="4 4"
                                     />
@@ -872,14 +1305,14 @@ export const RunComparisonChart = ({
                                         dataKey={barKey(s.id)}
                                         fill={STAT_COLORS[s.id]}
                                         radius={[4, 4, 0, 0]}
-                                        maxBarSize={72}
+                                        maxBarSize={64}
                                     >
                                         {plotData.map((entry, i) => (
                                             <Cell
                                                 key={i}
                                                 fill={activeStats.length > 1 ? STAT_COLORS[s.id] : (entry.color || STAT_COLORS[s.id])}
-                                                stroke={entry.isBaseline ? (theme === 'dark' ? '#67e8f9' : '#0e7490') : 'none'}
-                                                strokeWidth={entry.isBaseline ? 1.5 : 0}
+                                                stroke={entry.isBaseline ? CHART_SERIES[1] : 'none'}
+                                                strokeWidth={entry.isBaseline ? 2 : 0}
                                             />
                                         ))}
                                         <LabelList dataKey={barKey(s.id)} content={makeLabelRenderer(s.id)} />
@@ -899,13 +1332,224 @@ export const RunComparisonChart = ({
                 )}
             </div>
 
-            <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-2 text-center">
-                One bar per selected benchmark{activeStats.length > 1 ? ` × ${activeStats.length} stats` : ''}
-                {plotData.some(r => r.stageCount > 1) ? ' · combined runs are shown at their peak-throughput stage' : ''}
-                {canDiff
-                    ? ' · Δ% in green = improvement, red = regression'
-                    : ' · set a baseline (📌) on a run to enable Δ% comparison'}
-            </p>
+            {/* Legend & Summary Subtitle */}
+            <div className="flex items-center justify-between mt-2 px-2 text-micro text-slate-400">
+                <div className="flex items-center gap-4">
+                    <span className="flex items-center gap-1.5">
+                        <span className="w-2.5 h-2.5 rounded-sm bg-accent-700 inline-block" />
+                        <span>Line 1: Model</span>
+                    </span>
+                    <span className="flex items-center gap-1.5">
+                        <span className="w-2.5 h-2.5 rounded-sm bg-accent-400 inline-block" />
+                        <span>Line 2: Hardware & Parallelism</span>
+                    </span>
+                    <span className="flex items-center gap-1.5">
+                        <span className="w-2.5 h-2.5 rounded-sm bg-slate-500 inline-block" />
+                        <span>Line 3: Load (ISL/OSL · QPS)</span>
+                    </span>
+                </div>
+                <div>
+                    {canDiff
+                        ? '🟢 Green = improvement vs baseline · 🔴 Red = regression'
+                        : '💡 Click 📌 in the table below to set a baseline run'}
+                </div>
+            </div>
+
+            {/* Comprehensive System & Workload Comparison Matrix Table */}
+            {showComparisonMatrix && (
+                <div className="mt-6 border border-slate-800 rounded-xl overflow-hidden bg-slate-900/50">
+                    <div className="px-4 py-3 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                            <Layers size={14} className="text-accent-700" />
+                            <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-200">
+                                Detailed Run Specifications & Performance Matrix
+                            </h4>
+                        </div>
+                        <span className="text-micro text-slate-400">
+                            Showing complete Model, Hardware, Load, and Performance metrics
+                        </span>
+                    </div>
+
+                    <div className="overflow-x-auto max-h-96 overflow-y-auto">
+                        <table className="w-full text-left text-xs border-collapse font-sans">
+                            <thead className="bg-slate-950 text-slate-400 uppercase font-mono text-tiny tracking-wider sticky top-0 z-10 border-b border-slate-800">
+                                <tr>
+                                    <th className="px-3 py-2.5 w-10 text-center">Baseline</th>
+                                    <th className="px-3 py-2.5">Model & Precision</th>
+                                    <th className="px-3 py-2.5">Hardware & TP</th>
+                                    <th className="px-3 py-2.5">Workload (ISL/OSL)</th>
+                                    <th className="px-3 py-2.5">Load (QPS)</th>
+                                    <th className="px-3 py-2.5">Serving Stack</th>
+                                    <th className="px-3 py-2.5 text-right">Output Tput</th>
+                                    <th className="px-3 py-2.5 text-right">TTFT (Mean/P99)</th>
+                                    <th className="px-3 py-2.5 text-right">TPOT (Mean/P99)</th>
+                                    <th className="px-3 py-2.5 text-right">Δ% vs Baseline</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-800/60 font-mono">
+                                {chartData.map((row) => {
+                                    const m = row.meta;
+                                    const isBaseline = row.isBaseline;
+                                    const diff = row.diff_mean;
+                                    const isImp = row.imp_mean;
+
+                                    return (
+                                        <tr
+                                            key={row.key}
+                                            className={cn(
+                                                'transition-colors hover:bg-slate-800/40',
+                                                isBaseline && 'bg-accent-50/20 border-l-2 border-accent-700'
+                                            )}
+                                        >
+                                            {/* Baseline Selector Pin */}
+                                            <td className="px-3 py-2 text-center">
+                                                <button
+                                                    onClick={() => {
+                                                        if (setBaselineBenchmarkKey) {
+                                                            setBaselineBenchmarkKey(isBaseline ? null : runKeyOf(row.key));
+                                                        }
+                                                    }}
+                                                    title={isBaseline ? 'Active Baseline (Click to unset)' : 'Set as Baseline'}
+                                                    className={cn(
+                                                        'p-1 rounded transition-all',
+                                                        isBaseline
+                                                            ? 'bg-accent-600/20 text-accent-700 hover:bg-accent-600/30'
+                                                            : 'text-slate-600 hover:text-slate-300 hover:bg-slate-800'
+                                                    )}
+                                                >
+                                                    <Pin size={13} className={isBaseline ? 'fill-accent-700' : ''} />
+                                                </button>
+                                            </td>
+
+                                            {/* Model & Precision */}
+                                            <td className="px-3 py-2">
+                                                <div className="font-sans font-bold text-slate-100 flex items-center gap-1.5">
+                                                    <span>{m.shortModel}</span>
+                                                    <span className="text-tiny text-purple-400 bg-purple-500/10 px-1 rounded font-mono font-normal">
+                                                        {m.precision}
+                                                    </span>
+                                                </div>
+                                            </td>
+
+                                            {/* Hardware & TP */}
+                                            <td className="px-3 py-2">
+                                                <div className="text-accent-800 flex items-center gap-1 font-sans">
+                                                    <span>{m.hwShort}</span>
+                                                    {m.pdRatio && m.pdRatio !== 'Aggregated' && (
+                                                        <span className="text-tiny text-amber-400 bg-amber-500/10 px-1 rounded">
+                                                            {m.pdRatio}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            </td>
+
+                                            {/* Workload */}
+                                            <td className="px-3 py-2 text-slate-300">
+                                                <div className="font-sans">
+                                                    <span>{m.islStr} / {m.oslStr}</span>
+                                                    <span className="text-tiny text-slate-500 block truncate max-w-[120px]" title={m.useCase}>
+                                                        {m.useCase}
+                                                    </span>
+                                                </div>
+                                            </td>
+
+                                            {/* Load (QPS) */}
+                                            <td className="px-3 py-2 text-slate-300">
+                                                {m.qpsStr || '—'}
+                                            </td>
+
+                                            {/* Serving Stack */}
+                                            <td className="px-3 py-2 text-slate-400 font-sans">
+                                                {m.modelServer}
+                                            </td>
+
+                                            {/* Output Tput */}
+                                            <td className="px-3 py-2 text-right font-bold text-slate-100">
+                                                {formatVal(row['output_tput_mean'], 0)} <span className="text-tiny text-slate-500 font-normal">tok/s</span>
+                                            </td>
+
+                                            {/* TTFT */}
+                                            <td className="px-3 py-2 text-right text-slate-200">
+                                                {formatVal(row['ttft_mean'], 1)} <span className="text-slate-500 text-tiny">/ {formatVal(row['ttft_p99'], 1)} ms</span>
+                                            </td>
+
+                                            {/* TPOT */}
+                                            <td className="px-3 py-2 text-right text-slate-200">
+                                                {formatVal(row['tpot_mean'], 2)} <span className="text-slate-500 text-tiny">/ {formatVal(row['tpot_p99'], 2)} ms</span>
+                                            </td>
+
+                                            {/* Diff vs Baseline */}
+                                            <td className="px-3 py-2 text-right">
+                                                {isBaseline ? (
+                                                    <span className="text-accent-700 font-bold text-tiny bg-accent-600/10 px-1.5 py-0.5 rounded">
+                                                        BASELINE
+                                                    </span>
+                                                ) : diff !== null && diff !== undefined ? (
+                                                    <span className={cn(
+                                                        'font-bold px-1.5 py-0.5 rounded text-micro',
+                                                        isImp === null
+                                                            ? 'text-slate-400 bg-slate-800'
+                                                            : isImp
+                                                                ? 'text-emerald-400 bg-emerald-500/10'
+                                                                : 'text-rose-400 bg-rose-500/10'
+                                                    )}>
+                                                        {diff > 0 ? '+' : ''}{diff.toFixed(1)}%
+                                                    </span>
+                                                ) : (
+                                                    <span className="text-slate-600">—</span>
+                                                )}
+                                            </td>
+                                        </tr>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            )}
+
+            {/* Spec Report Preview Modal */}
+            {isReportModalOpen && (
+                <Modal
+                    isOpen={isReportModalOpen}
+                    onClose={() => setIsReportModalOpen(false)}
+                    title="Benchmark Comparison Specification Report"
+                    subtitle="Shareable Markdown report with complete hardware, workload, and performance specifications"
+                    size="xl"
+                    footer={
+                        <div className="flex items-center justify-between w-full">
+                            <div className="flex items-center gap-2">
+                                <Button
+                                    variant="primary"
+                                    size="sm"
+                                    onClick={handleCopyMarkdown}
+                                >
+                                    <Copy size={13} /> Copy Markdown
+                                </Button>
+                                <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    onClick={handleDownloadCsv}
+                                >
+                                    <Download size={13} /> Export CSV
+                                </Button>
+                            </div>
+                            <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => setIsReportModalOpen(false)}
+                            >
+                                Close
+                            </Button>
+                        </div>
+                    }
+                >
+                    <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 overflow-y-auto max-h-[60vh] font-mono text-xs text-slate-200 whitespace-pre-wrap leading-relaxed">
+                        {generateMarkdownReport()}
+                    </div>
+                </Modal>
+            )}
         </ChartContainer>
     );
 };
+

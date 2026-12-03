@@ -16,7 +16,9 @@ import { Request, Response } from 'express';
 import { validateGitHubToken } from '../../oauth.ts';
 import { isPlaygroundMode } from '../../iam.ts';
 import { listResults, ListResultsResult as ResultsListResponse } from '../gcs.ts';
-import { storageErrorStatus } from '../backend.ts';
+import { getResultsStoreBucket } from '../../buckets.js';
+import { isS3ResultsStore } from '../backend.ts';
+import { storageFailure, StorageErrorBody } from '../errors.ts';
 import { PrismSubmissionState } from '../api.ts';
 
 export interface ResultsListQuery {
@@ -46,10 +48,12 @@ export interface ResultsListQuery {
  *         - Can list their own benchmarks in any status.
  *         - Can only list approved (`public` or `promoted`) benchmarks of other users.
  *         - Benchmarks in pending or rejected states belonging to other users are filtered out.
+ * - **Errors:** `403` with `code: 'storage_access_denied'`, `bucket` and `permission` when the
+ *   server's credentials can't list the results bucket; `500` for anything else.
  */
 export async function listResultsHandler(
-    req: Request<Record<string, never>, ResultsListResponse | { error: string; details?: string }, Record<string, never>, ResultsListQuery>,
-    res: Response<ResultsListResponse | { error: string; details?: string }>
+    req: Request<Record<string, never>, ResultsListResponse | StorageErrorBody, Record<string, never>, ResultsListQuery>,
+    res: Response<ResultsListResponse | StorageErrorBody>
 ) {
     // 1. Authenticate user
     const token = req.headers['x-prism-github-token'] as string | undefined;
@@ -90,8 +94,13 @@ export async function listResultsHandler(
         });
         res.json(results);
     } catch (error: unknown) {
-        const msg = error instanceof Error ? error.message : String(error);
-        console.error('[Results List API Error]', error);
-        res.status(storageErrorStatus(error, 500)).json({ error: 'Failed to list results', details: msg });
+        // The server's credentials can't list the bucket: 403 with the bucket
+        // and permission (configuration, not a crash). Anything else is a 500.
+        const bucket = isS3ResultsStore() ? (process.env.RESULTS_STORE_BUCKET || 's3') : getResultsStoreBucket();
+        const failure = storageFailure(error, { bucket, action: 'list', fallbackMessage: 'Failed to list results' });
+        const errMsg = error instanceof Error ? error.message : String(error);
+        if (failure.status === 403) console.warn('[Results List API]', failure.body.error, errMsg);
+        else console.error('[Results List API Error]', error);
+        res.status(failure.status).json(failure.body);
     }
 }

@@ -16,7 +16,9 @@ import { Request, Response } from 'express';
 import { validateGitHubToken } from '../../oauth.ts';
 import { isPlaygroundMode } from '../../iam.ts';
 import { readResultPayload, readResultMetadata } from '../gcs.ts';
-import { storageErrorStatus } from '../backend.ts';
+import { getResultsStoreBucket } from '../../buckets.js';
+import { isS3ResultsStore } from '../backend.ts';
+import { storageFailure, StorageErrorBody } from '../errors.ts';
 import { PrismResultPayload } from '../api.ts';
 
 export type ResultsGetResponse = PrismResultPayload;
@@ -36,7 +38,7 @@ export type ResultsGetResponse = PrismResultPayload;
  *         - Returns `403 Forbidden` (or `404 Not Found`) if the user lacks permissions.
  * - **Response Format:** A JSON object representing the full benchmark result payload matching the `PrismResultPayload` interface (see api.ts).
  */
-export async function getResultsHandler(req: Request, res: Response<ResultsGetResponse | { error: string; details?: string }>) {
+export async function getResultsHandler(req: Request, res: Response<ResultsGetResponse | StorageErrorBody>) {
     const { runId } = req.params;
 
     // Validate UUID format of runId to prevent path traversal
@@ -55,8 +57,8 @@ export async function getResultsHandler(req: Request, res: Response<ResultsGetRe
             const authResult = await validateGitHubToken(token, { cached: true });
             username = authResult.username;
             permission = authResult.permission;
-        } catch (e: any) {
-            console.warn('[Results API] Invalid session token:', e.message);
+        } catch (e: unknown) {
+            console.warn('[Results API] Invalid session token:', e instanceof Error ? e.message : String(e));
         }
     }
 
@@ -93,8 +95,12 @@ export async function getResultsHandler(req: Request, res: Response<ResultsGetRe
         const fileContent = await readResultPayload(runId);
         res.json({ ...fileContent, submission_state: itemState });
 
-    } catch (error: any) {
-        console.error('[Results Get API Error]', error);
-        res.status(storageErrorStatus(error, 500)).json({ error: 'Failed to retrieve result details', details: error.message });
+    } catch (error: unknown) {
+        const bucket = isS3ResultsStore() ? (process.env.RESULTS_STORE_BUCKET || 's3') : getResultsStoreBucket();
+        const failure = storageFailure(error, { bucket, action: 'read', fallbackMessage: 'Failed to retrieve result details' });
+        const errMsg = error instanceof Error ? error.message : String(error);
+        if (failure.status === 403) console.warn('[Results Get API]', failure.body.error, errMsg);
+        else console.error('[Results Get API Error]', error);
+        res.status(failure.status).json(failure.body);
     }
 }

@@ -174,11 +174,11 @@ describe('URL Parameter Lifecycle Integration Tests', () => {
             </GitHubAuthProvider>
         );
 
-        // 4. Verify that ?benchmarks= query param gets cleared via replaceState
+        // 4. Verify that ?benchmarks= query param gets cleared via replaceState (allow cold lazy chunk load)
         await waitFor(() => {
             const currentParams = new URLSearchParams(window.location.search);
             expect(currentParams.has('benchmarks')).toBe(false);
-        });
+        }, { timeout: 5000 });
 
         // 5. Verify that stale selections were cleared and replaced by the shared benchmark key
         await waitFor(() => {
@@ -201,10 +201,11 @@ describe('URL Parameter Lifecycle Integration Tests', () => {
             </GitHubAuthProvider>
         );
 
-        // Verify ?src= was stripped by useDashboardData / App on mount
+        // Wait for lazy-loaded ResultsStore to mount and strip ?src= before testing unmount cleanup
         await waitFor(() => {
             const params = new URLSearchParams(window.location.search);
             expect(params.has('src')).toBe(false);
+            expect(document.body.textContent).toContain('Results store');
         });
 
         // Unmount ResultsStore (simulating navigation away)
@@ -356,17 +357,17 @@ describe('URL Parameter Lifecycle Integration Tests', () => {
             </GitHubAuthProvider>
         );
 
-        // Share view button should be enabled even though 'local' is in selectedSources
+        // Share link button should be enabled even though 'local' is in selectedSources
         await waitFor(() => {
             const shareBtn = Array.from(document.body.querySelectorAll('button')).find(
-                b => b.textContent.includes('Share view')
+                b => b.textContent.includes('Share link')
             );
             expect(shareBtn).toBeDefined();
             expect(shareBtn.disabled).toBe(false);
         });
 
         const shareBtn = Array.from(document.body.querySelectorAll('button')).find(
-            b => b.textContent.includes('Share view')
+            b => b.textContent.includes('Share link')
         );
         fireEvent.click(shareBtn);
 
@@ -378,7 +379,7 @@ describe('URL Parameter Lifecycle Integration Tests', () => {
         });
     });
 
-    it('selecting a local or staged BRV02 benchmark disables the Share view button', async () => {
+    it('selecting a local or staged BRV02 benchmark disables the Share link button', async () => {
         const stagedUuid = 'a1b2c3d4-e5f6-4a1b-8c2d-3e4f5a6b7c8d';
         localStorage.setItem('prism_selected_benchmarks', JSON.stringify([`brv02:${stagedUuid}`]));
         window.history.replaceState(null, '', '/?view=benchmark-browser');
@@ -391,7 +392,7 @@ describe('URL Parameter Lifecycle Integration Tests', () => {
 
         await waitFor(() => {
             const shareBtn = Array.from(document.body.querySelectorAll('button')).find(
-                b => b.textContent.includes('Share view')
+                b => b.textContent.includes('Share link')
             );
             expect(shareBtn).toBeDefined();
             expect(shareBtn.disabled).toBe(true);
