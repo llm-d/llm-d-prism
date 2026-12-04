@@ -2781,6 +2781,21 @@ function scrubTextPii(text, options = {}) {
       return `${prefix}[REDACTED_SECRET]`;
     }
   );
+  const redactEnvValue = (match, prefix, envName, middle, secretVal, suffix) => {
+    if (!isSensitivePropertyKey(envName) || secretVal === "[REDACTED_SECRET]") {
+      return match;
+    }
+    recordMatch("secret", secretVal);
+    return `${prefix}${envName}${middle}[REDACTED_SECRET]${suffix}`;
+  };
+  current = current.replace(
+    /(\bname:[ \t]*["']?)([A-Za-z0-9_.-]+)(["']?[ \t]*\r?\n[ \t]*value:[ \t]*["']?)([^\r\n"']*[^\s"'])()/g,
+    redactEnvValue
+  );
+  current = current.replace(
+    /("name"\s*:\s*")([A-Za-z0-9_.-]+)("\s*,\s*"value"\s*:\s*")((?:[^"\\]|\\.)+)(")/g,
+    redactEnvValue
+  );
   current = current.replace(/\/google\/src\/cloud\/[A-Za-z0-9._-]+\//g, (match) => {
     recordMatch("home_path", match);
     return "$WORKSPACE/";
@@ -2921,6 +2936,7 @@ function scrubObjectPii(obj, options = {}) {
         return "[Circular]";
       }
       seen.add(value);
+      const isSecretEnvEntry = typeof value.name === "string" && typeof value.value === "string" && isSensitivePropertyKey(value.name);
       const out = {};
       for (const [k, v] of Object.entries(value)) {
         if (k === "pii_scrub_summary") {
@@ -2928,6 +2944,11 @@ function scrubObjectPii(obj, options = {}) {
           continue;
         }
         const nextPath = currentPath ? `${currentPath}.${k}` : k;
+        if (k === "value" && isSecretEnvEntry && v.trim() !== "" && v !== "[REDACTED_SECRET]" && v !== "[REDACTED_PRIVATE_KEY]") {
+          addFinding("secret", nextPath, 1, makePreview(v));
+          out[k] = "[REDACTED_SECRET]";
+          continue;
+        }
         out[k] = traverse(v, nextPath, k);
       }
       return out;

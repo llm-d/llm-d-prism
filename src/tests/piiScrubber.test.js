@@ -149,6 +149,48 @@ describe('piiScrubber', () => {
             expect(text).not.toContain('q_sec_111');
             expect(findings.find((f) => f.category === 'secret')?.count).toBe(4);
         });
+        it('redacts values of Kubernetes env entries whose name is a secret', () => {
+            const awsSecret = ['wJalrXUtnFEMI/K7MDENG/', 'bPxRfiCYEXAMPLEKEY'].join('');
+            const yamlText = [
+                'env:',
+                '  - name: AWS_SECRET_ACCESS_KEY',
+                `    value: ${awsSecret}`,
+                '  - name: "HF_TOKEN"',
+                '    value: "plain hf value"',
+                '  - name: VLLM_LOGGING_LEVEL',
+                '    value: DEBUG',
+                '  - name: MAX_NUM_TOKENS',
+                '    value: "8192"',
+                '  - name: S3_SECRET_KEY',
+                '    valueFrom:',
+                '      secretKeyRef:',
+                '        name: s3-creds',
+            ].join('\n');
+            const jsonText = JSON.stringify({
+                env: [
+                    { name: 'OPENAI_API_KEY', value: 'json_env_secret_123' },
+                    { name: 'VLLM_PORT', value: '8000' },
+                ],
+            });
+
+            const yamlRes = scrubTextPii(yamlText);
+            expect(yamlRes.text).not.toContain(awsSecret);
+            expect(yamlRes.text).not.toContain('plain hf value');
+            expect(yamlRes.text).toContain(`  - name: AWS_SECRET_ACCESS_KEY\n    value: [REDACTED_SECRET]`);
+            expect(yamlRes.text).toContain('  - name: "HF_TOKEN"\n    value: "[REDACTED_SECRET]"');
+            expect(yamlRes.text).toContain('  - name: VLLM_LOGGING_LEVEL\n    value: DEBUG');
+            expect(yamlRes.text).toContain('  - name: MAX_NUM_TOKENS\n    value: "8192"');
+            expect(yamlRes.text).toContain('    valueFrom:\n      secretKeyRef:\n        name: s3-creds');
+            expect(yamlRes.findings.find((f) => f.category === 'secret')?.count).toBe(2);
+
+            const jsonRes = scrubTextPii(jsonText);
+            expect(jsonRes.text).not.toContain('json_env_secret_123');
+            expect(JSON.parse(jsonRes.text).env).toEqual([
+                { name: 'OPENAI_API_KEY', value: '[REDACTED_SECRET]' },
+                { name: 'VLLM_PORT', value: '8000' },
+            ]);
+            expect(jsonRes.findings.find((f) => f.category === 'secret')?.count).toBe(1);
+        });
     });
 
     describe('scrubObjectPii & scrubBundlePii', () => {
@@ -318,6 +360,53 @@ describe('piiScrubber', () => {
             expect(data.pattern.source).toBe('^llama-3');
             expect(data.self).toBe('[Circular]');
             expect(piiReport.categories.secret).toBe(11);
+        });
+        it('redacts values of parsed Kubernetes env entries whose name is a secret', () => {
+            const awsSecret = ['wJalrXUtnFEMI/K7MDENG/', 'bPxRfiCYEXAMPLEKEY'].join('');
+            const deployment = {
+                kind: 'Deployment',
+                spec: {
+                    template: {
+                        spec: {
+                            containers: [
+                                {
+                                    name: 'vllm',
+                                    env: [
+                                        { name: 'AWS_SECRET_ACCESS_KEY', value: awsSecret },
+                                        { name: 'HF_TOKEN', value: 'plain_hf_value' },
+                                        { name: 'VLLM_LOGGING_LEVEL', value: 'DEBUG' },
+                                        { name: 'MAX_NUM_TOKENS', value: '8192' },
+                                        {
+                                            name: 'S3_SECRET_KEY',
+                                            valueFrom: { secretKeyRef: { name: 's3-creds', key: 'secret' } },
+                                        },
+                                    ],
+                                },
+                            ],
+                        },
+                    },
+                },
+            };
+
+            const { data, piiReport } = scrubObjectPii(deployment);
+            const env = data.spec.template.spec.containers[0].env;
+
+            expect(env).toEqual([
+                { name: 'AWS_SECRET_ACCESS_KEY', value: '[REDACTED_SECRET]' },
+                { name: 'HF_TOKEN', value: '[REDACTED_SECRET]' },
+                { name: 'VLLM_LOGGING_LEVEL', value: 'DEBUG' },
+                { name: 'MAX_NUM_TOKENS', value: '8192' },
+                {
+                    name: 'S3_SECRET_KEY',
+                    valueFrom: { secretKeyRef: { name: 's3-creds', key: 'secret' } },
+                },
+            ]);
+            expect(data.spec.template.spec.containers[0].name).toBe('vllm');
+            expect(piiReport.categories.secret).toBe(2);
+            expect(piiReport.findings.map((f) => f.path)).toEqual([
+                'spec.template.spec.containers[0].env[0].value',
+                'spec.template.spec.containers[0].env[1].value',
+            ]);
         });
     });
 });
