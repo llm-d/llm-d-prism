@@ -1876,6 +1876,15 @@ describe('extractTimeSeries', () => {
         expect(entry.components[0].points.map(p => p.value)).toEqual([0.8, 1.2, 55, 99]);
     });
 
+    it('passes a percent series through unscaled when every sample is <= 1', () => {
+        const entry = tsOf(observabilityReport(comps(
+            comp('p1', { gpu_utilization: seriesOf('percent', [0, 0.4, 1]) }),
+            comp('p2', { gpu_utilization: seriesOf('percent', [0.2, 0.6]) }),
+        )), 'gpu_utilization');
+        expect(entry.components.map(c => c.points.map(p => p.value))).toEqual([[0, 0.4, 1], [0.2, 0.6]]);
+        expect(entry.units).toBe('percent');
+    });
+
     it('never scales non-portion units', () => {
         const entry = tsOf(observabilityReport(comps(
             comp('p1', { gpu_memory_usage: seriesOf('bytes', [0.25, 0.5, 3]) }),
