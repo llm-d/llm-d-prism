@@ -274,6 +274,47 @@ describe('piiScrubber', () => {
             expect(JSON.parse(jsonRes.text).env).toEqual([{ value: '[REDACTED_SECRET]', name: 'HF_TOKEN' }]);
             expect(jsonRes.findings.find((f) => f.category === 'secret')?.count).toBe(1);
         });
+        it('leaves null env values alone so JSON stays parseable', () => {
+            const jsonText = JSON.stringify({
+                env: [
+                    { name: 'HF_TOKEN', value: null },
+                    { value: null, name: 'DB_PASSWORD' },
+                    { name: 'GITHUB_TOKEN', value: 'json_secret_1' },
+                ],
+            });
+            const jsonRes = scrubTextPii(jsonText);
+            expect(JSON.parse(jsonRes.text).env).toEqual([
+                { name: 'HF_TOKEN', value: null },
+                { value: null, name: 'DB_PASSWORD' },
+                { name: 'GITHUB_TOKEN', value: '[REDACTED_SECRET]' },
+            ]);
+            expect(jsonRes.findings.find((f) => f.category === 'secret')?.count).toBe(1);
+
+            const yamlText = [
+                'env:',
+                '  - name: AWS_SECRET_ACCESS_KEY',
+                '    value: null',
+                '  - name: OPENAI_API_KEY',
+                '    value: ~ # unset',
+                '  - {name: DB_PASSWORD, value: null}',
+                '  - name: S3_SECRET_KEY',
+                "    value: 'null'",
+            ].join('\n');
+            const yamlRes = scrubTextPii(yamlText);
+            expect(yamlRes.text).toBe(
+                [
+                    'env:',
+                    '  - name: AWS_SECRET_ACCESS_KEY',
+                    '    value: null',
+                    '  - name: OPENAI_API_KEY',
+                    '    value: ~ # unset',
+                    '  - {name: DB_PASSWORD, value: null}',
+                    '  - name: S3_SECRET_KEY',
+                    "    value: '[REDACTED_SECRET]'",
+                ].join('\n')
+            );
+            expect(yamlRes.findings.find((f) => f.category === 'secret')?.count).toBe(1);
+        });
         it('does not double-count PEM keys already redacted inside env values', () => {
             const pem = ['-----BEGIN PRIVATE KEY-----', 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC', '-----END PRIVATE KEY-----'];
             const yamlText = ['env:', '  - name: TLS_PRIVATE_KEY', '    value: |', ...pem.map((l) => `      ${l}`)].join('\n');
