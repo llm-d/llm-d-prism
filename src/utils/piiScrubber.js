@@ -40,6 +40,191 @@ function isSensitivePropertyKey(key) {
     return false;
 }
 
+const REDACTION_MARKER_PATTERN = /^\[REDACTED_(?:SECRET|PRIVATE_KEY)\]$/;
+
+function isRedactedOrEmpty(value) {
+    const trimmed = value.trim();
+    return trimmed === '' || REDACTION_MARKER_PATTERN.test(trimmed);
+}
+
+/**
+ * Reads one YAML / JSON scalar starting at `start`: double-quoted (backslash escapes),
+ * single-quoted ('' escapes, may span lines) or plain (up to a stop char, end of line or ` #` comment).
+ */
+function readScalar(text, start, stopChars = '') {
+    const quote = text[start];
+    if (quote === '"' || quote === "'") {
+        let i = start + 1;
+        while (i < text.length) {
+            if (quote === '"' && text[i] === '\\') {
+                i += 2;
+                continue;
+            }
+            if (text[i] === quote) {
+                if (quote === "'" && text[i + 1] === "'") {
+                    i += 2;
+                    continue;
+                }
+                return { start, end: i + 1, value: text.slice(start + 1, i), quote };
+            }
+            i += 1;
+        }
+        return { start, end: text.length, value: text.slice(start + 1), quote };
+    }
+    let i = start;
+    while (
+        i < text.length &&
+        text[i] !== '\n' &&
+        text[i] !== '\r' &&
+        !stopChars.includes(text[i]) &&
+        !(text[i] === '#' && i > start && /\s/.test(text[i - 1]))
+    ) {
+        i += 1;
+    }
+    let end = i;
+    while (end > start && /[ \t]/.test(text[end - 1])) end -= 1;
+    return { start, end, value: text.slice(start, end), quote: '' };
+}
+
+function skipInlineSpace(text, pos) {
+    while (pos < text.length && (text[pos] === ' ' || text[pos] === '\t')) pos += 1;
+    return pos;
+}
+
+const YAML_LINE_LEAD = /^([ \t]*)(-[ \t]+)?/;
+const YAML_ENV_KEY = /^([ \t]*)(-[ \t]+)?(["']?)(name|value)\3[ \t]*:(?=[ \t\r]|$)/;
+
+function yamlLineShape(line) {
+    const m = YAML_LINE_LEAD.exec(line);
+    const lead = m[1].length;
+    const body = line.slice(m[0].length).replace(/\r$/, '');
+    return {
+        lead,
+        keyCol: lead + (m[2] ? m[2].length : 0),
+        hasDash: Boolean(m[2]),
+        skip: body.trim() === '' || (!m[2] && body.trimStart().startsWith('#')),
+    };
+}
+
+/** Index after the last non-blank line indented deeper than `col`, starting at `from`. */
+function yamlContinuationEnd(lines, from, col) {
+    let end = from;
+    for (let j = from; j < lines.length; j += 1) {
+        const shape = yamlLineShape(lines[j]);
+        if (shape.skip && lines[j].trim() === '') continue;
+        if (shape.lead <= col) break;
+        end = j + 1;
+    }
+    return end;
+}
+
+/**
+ * Redacts the `value:` sibling of a block-style YAML `name:` key whose name is a secret,
+ * whatever the key order, inline comments, quoting or block-scalar style. Returns lines removed.
+ */
+function redactYamlEnvValue(lines, valueIdx, col, record) {
+    const line = lines[valueIdx];
+    const cr = line.endsWith('\r') ? '\r' : '';
+    const m = YAML_ENV_KEY.exec(line);
+    const pos = skipInlineSpace(line, m[0].length);
+    const rest = line.slice(pos).replace(/\r$/, '');
+
+    if (rest === '' || rest.startsWith('#') || /^[|>][-+0-9]*[ \t]*(?:#.*)?$/.test(rest)) {
+        // Block scalar (`|`, `|-`, `>` ...) or a value on the following indented lines.
+        const end = yamlContinuationEnd(lines, valueIdx + 1, col);
+        const body = lines.slice(valueIdx + 1, end);
+        if (body.length === 0 || isRedactedOrEmpty(body.join('\n'))) return 0;
+        const first = body.find((l) => l.trim() !== '');
+        const indent = YAML_LINE_LEAD.exec(first)[1];
+        record(body.join('\n').trim());
+        lines.splice(valueIdx + 1, body.length, `${indent}[REDACTED_SECRET]${cr}`);
+        return body.length - 1;
+    }
+
+    // Quoted (possibly multi-line) or plain scalar; plain scalars may continue on deeper lines.
+    const joined = lines.slice(valueIdx).join('\n');
+    const scalar = readScalar(joined, pos);
+    if (isRedactedOrEmpty(scalar.value)) return 0;
+    let consumed = joined.slice(0, scalar.end).split('\n').length - 1;
+    let lastLine = valueIdx + consumed;
+    let tail = lines[lastLine].slice(scalar.end - (joined.lastIndexOf('\n', scalar.end - 1) + 1));
+    if (!scalar.quote) {
+        const end = yamlContinuationEnd(lines, valueIdx + 1, col);
+        if (end > valueIdx + 1) {
+            lastLine = end - 1;
+            consumed = lastLine - valueIdx;
+            tail = cr;
+        }
+    }
+    record(scalar.value);
+    const replacement = `${line.slice(0, pos)}${scalar.quote}[REDACTED_SECRET]${scalar.quote}${tail}`;
+    lines.splice(valueIdx, consumed + 1, replacement);
+    return consumed;
+}
+
+function redactYamlBlockEnvEntries(text, record) {
+    const lines = text.split('\n');
+    for (let i = 0; i < lines.length; i += 1) {
+        const m = YAML_ENV_KEY.exec(lines[i]);
+        if (!m || m[4] !== 'name') continue;
+        const nameScalar = readScalar(lines[i], skipInlineSpace(lines[i], m[0].length));
+        if (!isSensitivePropertyKey(nameScalar.value)) continue;
+        const { keyCol: col, hasDash } = yamlLineShape(lines[i]);
+
+        // Sibling keys of the same mapping: back to the item's `- ` line, forward to the next item.
+        let start = i;
+        if (!hasDash) {
+            for (let j = i - 1; j >= 0; j -= 1) {
+                const shape = yamlLineShape(lines[j]);
+                if (shape.skip || shape.lead > col) continue;
+                if (shape.keyCol !== col) break;
+                start = j;
+                if (shape.hasDash) break;
+            }
+        }
+        let valueIdx = -1;
+        for (let j = start; j < lines.length; j += 1) {
+            const shape = yamlLineShape(lines[j]);
+            if (j > i && !shape.skip && (shape.lead < col || (shape.hasDash && shape.lead <= col))) break;
+            if (j > start && j !== i && shape.hasDash && shape.keyCol === col) break;
+            if (shape.keyCol !== col || shape.skip) continue;
+            const km = YAML_ENV_KEY.exec(lines[j]);
+            if (km && km[4] === 'value') {
+                valueIdx = j;
+                break;
+            }
+        }
+        if (valueIdx < 0) continue;
+        const removed = redactYamlEnvValue(lines, valueIdx, col, record);
+        if (valueIdx < i) i -= removed;
+    }
+    return lines.join('\n');
+}
+
+/** Redacts `value` in flow mappings / JSON objects (`{name: HF_TOKEN, value: ...}`), in either key order. */
+function redactFlowEnvEntry(objText, record) {
+    const keyRe = /([{,]\s*)(["']?)(name|value)\2\s*:[ \t]*/g;
+    const found = {};
+    let m;
+    while ((m = keyRe.exec(objText)) !== null) {
+        const key = m[3];
+        if (found[key]) return objText;
+        found[key] = readScalar(objText, m.index + m[0].length, ',}');
+        keyRe.lastIndex = Math.max(keyRe.lastIndex, found[key].end);
+    }
+    const { name, value } = found;
+    if (!name || !value || !isSensitivePropertyKey(name.value) || isRedactedOrEmpty(value.value)) {
+        return objText;
+    }
+    record(value.value);
+    return `${objText.slice(0, value.start)}${value.quote}[REDACTED_SECRET]${value.quote}${objText.slice(value.end)}`;
+}
+
+function redactSecretEnvEntries(text, record) {
+    const afterBlock = redactYamlBlockEnvEntries(text, record);
+    return afterBlock.replace(/\{[^{}]*\}/g, (objText) => redactFlowEnvEntry(objText, record));
+}
+
 const DEFAULT_ALLOW_EMAIL_PATHS = [
     'dco_signoff',
     'dco_signoff.signed_off_by',
@@ -212,22 +397,9 @@ export function scrubTextPii(text, options = {}) {
         }
     );
 
-    // 1l. Kubernetes env entries whose name is a secret (name: HF_TOKEN / value: ...), in YAML and JSON form
-    const redactEnvValue = (match, prefix, envName, middle, secretVal, suffix) => {
-        if (!isSensitivePropertyKey(envName) || secretVal === '[REDACTED_SECRET]') {
-            return match;
-        }
-        recordMatch('secret', secretVal);
-        return `${prefix}${envName}${middle}[REDACTED_SECRET]${suffix}`;
-    };
-    current = current.replace(
-        /(\bname:[ \t]*["']?)([A-Za-z0-9_.-]+)(["']?[ \t]*\r?\n[ \t]*value:[ \t]*["']?)([^\r\n"']*[^\s"'])()/g,
-        redactEnvValue
-    );
-    current = current.replace(
-        /("name"\s*:\s*")([A-Za-z0-9_.-]+)("\s*,\s*"value"\s*:\s*")((?:[^"\\]|\\.)+)(")/g,
-        redactEnvValue
-    );
+    // 1l. Kubernetes env entries whose name is a secret (name: HF_TOKEN / value: ...): block YAML in any
+    // key order (comments, quoted and block-scalar values) plus flow mappings and JSON objects
+    current = redactSecretEnvEntries(current, (secretVal) => recordMatch('secret', secretVal));
 
     // 2. Home & workspace paths
     current = current.replace(/\/google\/src\/cloud\/[A-Za-z0-9._-]+\//g, (match) => {
