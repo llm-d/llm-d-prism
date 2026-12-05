@@ -47,6 +47,11 @@ function isRedactedOrEmpty(value) {
     return trimmed === '' || REDACTION_MARKER_PATTERN.test(trimmed);
 }
 
+/** Unquoted YAML / JSON null (`null`, `~`): nothing to redact, and an unquoted marker would break JSON.parse. */
+function isPlainNull(scalar) {
+    return !scalar.quote && /^(?:null|Null|NULL|~)$/.test(scalar.value.trim());
+}
+
 /**
  * Reads one YAML / JSON scalar starting at `start`: double-quoted (backslash escapes),
  * single-quoted ('' escapes, may span lines) or plain (up to a stop char, end of line or ` #` comment).
@@ -144,7 +149,7 @@ function redactYamlEnvValue(lines, valueIdx, col, record) {
     // Quoted (possibly multi-line) or plain scalar; plain scalars may continue on deeper lines.
     const joined = lines.slice(valueIdx).join('\n');
     const scalar = readScalar(joined, pos);
-    if (isRedactedOrEmpty(scalar.value)) return 0;
+    if (isRedactedOrEmpty(scalar.value) || isPlainNull(scalar)) return 0;
     let consumed = joined.slice(0, scalar.end).split('\n').length - 1;
     let lastLine = valueIdx + consumed;
     let tail = lines[lastLine].slice(scalar.end - (joined.lastIndexOf('\n', scalar.end - 1) + 1));
@@ -213,7 +218,7 @@ function redactFlowEnvEntry(objText, record) {
         keyRe.lastIndex = Math.max(keyRe.lastIndex, found[key].end);
     }
     const { name, value } = found;
-    if (!name || !value || !isSensitivePropertyKey(name.value) || isRedactedOrEmpty(value.value)) {
+    if (!name || !value || !isSensitivePropertyKey(name.value) || isRedactedOrEmpty(value.value) || isPlainNull(value)) {
         return objText;
     }
     record(value.value);

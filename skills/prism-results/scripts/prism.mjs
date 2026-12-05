@@ -2658,6 +2658,9 @@ function isRedactedOrEmpty(value) {
   const trimmed = value.trim();
   return trimmed === "" || REDACTION_MARKER_PATTERN.test(trimmed);
 }
+function isPlainNull(scalar) {
+  return !scalar.quote && /^(?:null|Null|NULL|~)$/.test(scalar.value.trim());
+}
 function readScalar(text, start, stopChars = "") {
   const quote = text[start];
   if (quote === '"' || quote === "'") {
@@ -2731,7 +2734,7 @@ function redactYamlEnvValue(lines, valueIdx, col, record2) {
   }
   const joined = lines.slice(valueIdx).join("\n");
   const scalar = readScalar(joined, pos);
-  if (isRedactedOrEmpty(scalar.value)) return 0;
+  if (isRedactedOrEmpty(scalar.value) || isPlainNull(scalar)) return 0;
   let consumed = joined.slice(0, scalar.end).split("\n").length - 1;
   let lastLine = valueIdx + consumed;
   let tail = lines[lastLine].slice(scalar.end - (joined.lastIndexOf("\n", scalar.end - 1) + 1));
@@ -2795,7 +2798,7 @@ function redactFlowEnvEntry(objText, record2) {
     keyRe.lastIndex = Math.max(keyRe.lastIndex, found[key].end);
   }
   const { name, value } = found;
-  if (!name || !value || !isSensitivePropertyKey(name.value) || isRedactedOrEmpty(value.value)) {
+  if (!name || !value || !isSensitivePropertyKey(name.value) || isRedactedOrEmpty(value.value) || isPlainNull(value)) {
     return objText;
   }
   record2(value.value);
