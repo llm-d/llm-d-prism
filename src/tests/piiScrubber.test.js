@@ -149,6 +149,185 @@ describe('piiScrubber', () => {
             expect(text).not.toContain('q_sec_111');
             expect(findings.find((f) => f.category === 'secret')?.count).toBe(4);
         });
+        it('redacts values of Kubernetes env entries whose name is a secret', () => {
+            const awsSecret = ['wJalrXUtnFEMI/K7MDENG/', 'bPxRfiCYEXAMPLEKEY'].join('');
+            const yamlText = [
+                'env:',
+                '  - name: AWS_SECRET_ACCESS_KEY',
+                `    value: ${awsSecret}`,
+                '  - name: "HF_TOKEN"',
+                '    value: "plain hf value"',
+                '  - name: VLLM_LOGGING_LEVEL',
+                '    value: DEBUG',
+                '  - name: MAX_NUM_TOKENS',
+                '    value: "8192"',
+                '  - name: S3_SECRET_KEY',
+                '    valueFrom:',
+                '      secretKeyRef:',
+                '        name: s3-creds',
+            ].join('\n');
+            const jsonText = JSON.stringify({
+                env: [
+                    { name: 'OPENAI_API_KEY', value: 'json_env_secret_123' },
+                    { name: 'VLLM_PORT', value: '8000' },
+                ],
+            });
+
+            const yamlRes = scrubTextPii(yamlText);
+            expect(yamlRes.text).not.toContain(awsSecret);
+            expect(yamlRes.text).not.toContain('plain hf value');
+            expect(yamlRes.text).toContain(`  - name: AWS_SECRET_ACCESS_KEY\n    value: [REDACTED_SECRET]`);
+            expect(yamlRes.text).toContain('  - name: "HF_TOKEN"\n    value: "[REDACTED_SECRET]"');
+            expect(yamlRes.text).toContain('  - name: VLLM_LOGGING_LEVEL\n    value: DEBUG');
+            expect(yamlRes.text).toContain('  - name: MAX_NUM_TOKENS\n    value: "8192"');
+            expect(yamlRes.text).toContain('    valueFrom:\n      secretKeyRef:\n        name: s3-creds');
+            expect(yamlRes.findings.find((f) => f.category === 'secret')?.count).toBe(2);
+
+            const jsonRes = scrubTextPii(jsonText);
+            expect(jsonRes.text).not.toContain('json_env_secret_123');
+            expect(JSON.parse(jsonRes.text).env).toEqual([
+                { name: 'OPENAI_API_KEY', value: '[REDACTED_SECRET]' },
+                { name: 'VLLM_PORT', value: '8000' },
+            ]);
+            expect(jsonRes.findings.find((f) => f.category === 'secret')?.count).toBe(1);
+        });
+        it('redacts block-scalar and quoted env values without leaking the tail', () => {
+            const yamlText = [
+                'env:',
+                '  - name: DB_PASSWORD',
+                '    value: |-',
+                '      block_secret_line_one',
+                '      block_secret_line_two',
+                '  - name: S3_SECRET_KEY',
+                '    value: >',
+                '      folded_secret_value',
+                '',
+                '  - name: VLLM_PORT',
+                '    value: |',
+                '      8000',
+                '  - name: ADMIN_PASSWORD',
+                `    value: "p@ss'word123"`,
+                '  - name: API_KEY',
+                "    value: 'it''s_secret_456'",
+                '  - name: HF_TOKEN',
+                '    value: "esc\\"aped_tail_789"',
+            ].join('\n');
+
+            const { text, findings } = scrubTextPii(yamlText);
+            for (const leaked of ['block_secret', 'folded_secret_value', "word123", 's_secret_456', 'aped_tail_789']) {
+                expect(text).not.toContain(leaked);
+            }
+            expect(text).toBe(
+                [
+                    'env:',
+                    '  - name: DB_PASSWORD',
+                    '    value: |-',
+                    '      [REDACTED_SECRET]',
+                    '  - name: S3_SECRET_KEY',
+                    '    value: >',
+                    '      [REDACTED_SECRET]',
+                    '',
+                    '  - name: VLLM_PORT',
+                    '    value: |',
+                    '      8000',
+                    '  - name: ADMIN_PASSWORD',
+                    '    value: "[REDACTED_SECRET]"',
+                    '  - name: API_KEY',
+                    "    value: '[REDACTED_SECRET]'",
+                    '  - name: HF_TOKEN',
+                    '    value: "[REDACTED_SECRET]"',
+                ].join('\n')
+            );
+            expect(findings.find((f) => f.category === 'secret')?.count).toBe(5);
+        });
+        it('redacts env values with inline comments, reversed key order and flow mappings', () => {
+            const yamlText = [
+                'env:',
+                '  - name: AWS_SECRET_ACCESS_KEY # result upload',
+                '    value: commented_secret_1 # keep this note',
+                '  - value: reversed_secret_2',
+                '    name: OPENAI_API_KEY',
+                '  - value: keep_reversed_plain',
+                '    name: VLLM_LOGGING_LEVEL',
+                '  - {name: GITHUB_TOKEN, value: flow_secret_3}',
+                '  - {value: "flow_secret_4", name: "DB_PASSWORD"}',
+                '  - {name: VLLM_PORT, value: 8000}',
+                '  - name: S3_SECRET_KEY',
+                '    valueFrom: {secretKeyRef: {name: s3-creds, key: secret}}',
+            ].join('\n');
+            const jsonText = JSON.stringify({ env: [{ value: 'json_reversed_5', name: 'HF_TOKEN' }] });
+
+            const yamlRes = scrubTextPii(yamlText);
+            for (const leaked of ['commented_secret_1', 'reversed_secret_2', 'flow_secret_3', 'flow_secret_4']) {
+                expect(yamlRes.text).not.toContain(leaked);
+            }
+            expect(yamlRes.text).toContain('  - name: AWS_SECRET_ACCESS_KEY # result upload\n    value: [REDACTED_SECRET] # keep this note');
+            expect(yamlRes.text).toContain('  - value: [REDACTED_SECRET]\n    name: OPENAI_API_KEY');
+            expect(yamlRes.text).toContain('  - value: keep_reversed_plain\n    name: VLLM_LOGGING_LEVEL');
+            expect(yamlRes.text).toContain('  - {name: GITHUB_TOKEN, value: [REDACTED_SECRET]}');
+            expect(yamlRes.text).toContain('  - {value: "[REDACTED_SECRET]", name: "DB_PASSWORD"}');
+            expect(yamlRes.text).toContain('  - {name: VLLM_PORT, value: 8000}');
+            expect(yamlRes.text).toContain('    valueFrom: {secretKeyRef: {name: s3-creds, key: secret}}');
+            expect(yamlRes.findings.find((f) => f.category === 'secret')?.count).toBe(4);
+
+            const jsonRes = scrubTextPii(jsonText);
+            expect(JSON.parse(jsonRes.text).env).toEqual([{ value: '[REDACTED_SECRET]', name: 'HF_TOKEN' }]);
+            expect(jsonRes.findings.find((f) => f.category === 'secret')?.count).toBe(1);
+        });
+        it('leaves null env values alone so JSON stays parseable', () => {
+            const jsonText = JSON.stringify({
+                env: [
+                    { name: 'HF_TOKEN', value: null },
+                    { value: null, name: 'DB_PASSWORD' },
+                    { name: 'GITHUB_TOKEN', value: 'json_secret_1' },
+                ],
+            });
+            const jsonRes = scrubTextPii(jsonText);
+            expect(JSON.parse(jsonRes.text).env).toEqual([
+                { name: 'HF_TOKEN', value: null },
+                { value: null, name: 'DB_PASSWORD' },
+                { name: 'GITHUB_TOKEN', value: '[REDACTED_SECRET]' },
+            ]);
+            expect(jsonRes.findings.find((f) => f.category === 'secret')?.count).toBe(1);
+
+            const yamlText = [
+                'env:',
+                '  - name: AWS_SECRET_ACCESS_KEY',
+                '    value: null',
+                '  - name: OPENAI_API_KEY',
+                '    value: ~ # unset',
+                '  - {name: DB_PASSWORD, value: null}',
+                '  - name: S3_SECRET_KEY',
+                "    value: 'null'",
+            ].join('\n');
+            const yamlRes = scrubTextPii(yamlText);
+            expect(yamlRes.text).toBe(
+                [
+                    'env:',
+                    '  - name: AWS_SECRET_ACCESS_KEY',
+                    '    value: null',
+                    '  - name: OPENAI_API_KEY',
+                    '    value: ~ # unset',
+                    '  - {name: DB_PASSWORD, value: null}',
+                    '  - name: S3_SECRET_KEY',
+                    "    value: '[REDACTED_SECRET]'",
+                ].join('\n')
+            );
+            expect(yamlRes.findings.find((f) => f.category === 'secret')?.count).toBe(1);
+        });
+        it('does not double-count PEM keys already redacted inside env values', () => {
+            const pem = ['-----BEGIN PRIVATE KEY-----', 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC', '-----END PRIVATE KEY-----'];
+            const yamlText = ['env:', '  - name: TLS_PRIVATE_KEY', '    value: |', ...pem.map((l) => `      ${l}`)].join('\n');
+            const jsonText = JSON.stringify({ env: [{ name: 'TLS_PRIVATE_KEY', value: pem.join('\n') }] });
+
+            const yamlRes = scrubTextPii(yamlText);
+            expect(yamlRes.text).toBe('env:\n  - name: TLS_PRIVATE_KEY\n    value: |\n      [REDACTED_PRIVATE_KEY]');
+            expect(yamlRes.findings.find((f) => f.category === 'secret')?.count).toBe(1);
+
+            const jsonRes = scrubTextPii(jsonText);
+            expect(JSON.parse(jsonRes.text).env[0].value).toBe('[REDACTED_PRIVATE_KEY]');
+            expect(jsonRes.findings.find((f) => f.category === 'secret')?.count).toBe(1);
+        });
     });
 
     describe('scrubObjectPii & scrubBundlePii', () => {
@@ -318,6 +497,53 @@ describe('piiScrubber', () => {
             expect(data.pattern.source).toBe('^llama-3');
             expect(data.self).toBe('[Circular]');
             expect(piiReport.categories.secret).toBe(11);
+        });
+        it('redacts values of parsed Kubernetes env entries whose name is a secret', () => {
+            const awsSecret = ['wJalrXUtnFEMI/K7MDENG/', 'bPxRfiCYEXAMPLEKEY'].join('');
+            const deployment = {
+                kind: 'Deployment',
+                spec: {
+                    template: {
+                        spec: {
+                            containers: [
+                                {
+                                    name: 'vllm',
+                                    env: [
+                                        { name: 'AWS_SECRET_ACCESS_KEY', value: awsSecret },
+                                        { name: 'HF_TOKEN', value: 'plain_hf_value' },
+                                        { name: 'VLLM_LOGGING_LEVEL', value: 'DEBUG' },
+                                        { name: 'MAX_NUM_TOKENS', value: '8192' },
+                                        {
+                                            name: 'S3_SECRET_KEY',
+                                            valueFrom: { secretKeyRef: { name: 's3-creds', key: 'secret' } },
+                                        },
+                                    ],
+                                },
+                            ],
+                        },
+                    },
+                },
+            };
+
+            const { data, piiReport } = scrubObjectPii(deployment);
+            const env = data.spec.template.spec.containers[0].env;
+
+            expect(env).toEqual([
+                { name: 'AWS_SECRET_ACCESS_KEY', value: '[REDACTED_SECRET]' },
+                { name: 'HF_TOKEN', value: '[REDACTED_SECRET]' },
+                { name: 'VLLM_LOGGING_LEVEL', value: 'DEBUG' },
+                { name: 'MAX_NUM_TOKENS', value: '8192' },
+                {
+                    name: 'S3_SECRET_KEY',
+                    valueFrom: { secretKeyRef: { name: 's3-creds', key: 'secret' } },
+                },
+            ]);
+            expect(data.spec.template.spec.containers[0].name).toBe('vllm');
+            expect(piiReport.categories.secret).toBe(2);
+            expect(piiReport.findings.map((f) => f.path)).toEqual([
+                'spec.template.spec.containers[0].env[0].value',
+                'spec.template.spec.containers[0].env[1].value',
+            ]);
         });
     });
 });
