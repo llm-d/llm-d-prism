@@ -14,6 +14,7 @@
 
 import { Request, Response } from 'express';
 import { validateGitHubToken } from '../../oauth.ts';
+import { isPlaygroundMode } from '../../iam.ts';
 import { readResultPayload, readResultMetadata } from '../gcs.ts';
 import { storageErrorStatus } from '../backend.ts';
 import { PrismResultPayload } from '../api.ts';
@@ -38,13 +39,16 @@ async function fetchAndAuthorizeResult(req: Request, runId: string): Promise<{
     let username: string | null = null;
     let permission = 'none';
 
-    if (token) {
+    if (isPlaygroundMode()) {
+        username = 'playground-user';
+        permission = 'admin';
+    } else if (token) {
         try {
             const authResult = await validateGitHubToken(token, { cached: true });
             username = authResult.username;
             permission = authResult.permission;
-        } catch (e: any) {
-            console.warn('[Results Export API] Invalid session token:', e.message);
+        } catch (e: unknown) {
+            console.warn('[Results Export API] Invalid session token:', e instanceof Error ? e.message : String(e));
         }
     }
 
@@ -113,9 +117,9 @@ export async function exportResultsHandler(req: Request, res: Response) {
         res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
         return res.send(buffer);
 
-    } catch (error: any) {
+    } catch (error: unknown) {
         console.error('[Results Export API Error]', error);
-        return res.status(storageErrorStatus(error, 500)).json({ error: 'Failed to export benchmark run', details: error.message });
+        return res.status(storageErrorStatus(error, 500)).json({ error: 'Failed to export benchmark run', details: error instanceof Error ? error.message : String(error) });
     }
 }
 
@@ -154,8 +158,8 @@ export async function downloadEntryHandler(req: Request, res: Response) {
         res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
         return res.send(yamlContent);
 
-    } catch (error: any) {
+    } catch (error: unknown) {
         console.error('[Results Entry Download API Error]', error);
-        return res.status(storageErrorStatus(error, 500)).json({ error: 'Failed to download stage entry', details: error.message });
+        return res.status(storageErrorStatus(error, 500)).json({ error: 'Failed to download stage entry', details: error instanceof Error ? error.message : String(error) });
     }
 }

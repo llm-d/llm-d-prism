@@ -16,7 +16,7 @@ import React, { useMemo } from 'react';
 import { LineChart, CartesianGrid, Tooltip, Line, BarChart, Bar, LabelList } from 'recharts';
 import { RotateCcw, Maximize, Minimize, ChevronUp, ChevronDown } from 'lucide-react';
 import { CustomLabel, CustomChartTooltip } from '../common';
-import { Button, ChartContainer, ChartXAxis, ChartYAxis, Input, SafeResponsiveContainer, Select, gridProps } from '../ui';
+import { Button, ChartContainer, ChartXAxis, ChartYAxis, Input, SafeResponsiveContainer, Select, CHART_SERIES, CHART_STATUS, getChartTheme, gridProps, seriesColor } from '../ui';
 import { cn } from '../../utils/cn';
 import { getBucket, getEffectiveTp, getAcceleratorCount } from '../../utils/dashboardHelpers';
 import { stripModelPrefix, stripExperimentIdSuffix } from '../../utils/runLabel';
@@ -46,7 +46,7 @@ const CONNECT_MODE_LABELS = {
     y: 'Y-Value',
 };
 
-const LineConnectPopover = ({ lineConnectMode, setLineConnectMode, size = 'normal' }) => {
+const LineConnectPopover = ({ lineConnectMode, setLineConnectMode }) => {
     const [open, setOpen] = React.useState(false);
     const popoverRef = React.useRef(null);
 
@@ -71,8 +71,8 @@ const LineConnectPopover = ({ lineConnectMode, setLineConnectMode, size = 'norma
                 className={cn(
                     'flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all text-[10px] font-extrabold uppercase tracking-wider border cursor-pointer',
                     open || lineConnectMode !== 'stage'
-                        ? 'bg-slate-800 text-cyan-400 border-slate-700 shadow-sm'
-                        : 'bg-slate-800 hover:bg-slate-700 text-slate-350 hover:text-white border-slate-800 hover:border-slate-700'
+                        ? 'bg-accent-50 text-accent-700 border-accent-300 shadow-xs'
+                        : 'bg-white hover:bg-zinc-50 text-zinc-700 hover:text-zinc-900 border-zinc-200 hover:border-zinc-300'
                 )}
                 title="Choose how chart lines connect data points"
             >
@@ -81,8 +81,8 @@ const LineConnectPopover = ({ lineConnectMode, setLineConnectMode, size = 'norma
             </button>
 
             {open && (
-                <div className="absolute right-0 mt-1.5 w-72 bg-slate-900 border border-slate-800 rounded-xl shadow-2xl p-2.5 z-[200] flex flex-col gap-1.5 backdrop-blur-md animate-in fade-in zoom-in-95 duration-150">
-                    <div className="text-[9.5px] uppercase tracking-wider font-extrabold text-slate-400 px-1 py-1 border-b border-slate-800 flex items-center justify-between">
+                <div className="absolute right-0 mt-1.5 w-72 bg-white border border-zinc-200 rounded-xl shadow-xl p-2.5 z-[200] flex flex-col gap-1.5 animate-in fade-in zoom-in-95 duration-150">
+                    <div className="text-[9.5px] uppercase tracking-wider font-extrabold text-zinc-500 px-1 py-1 border-b border-zinc-200 flex items-center justify-between">
                         <span>Line Connection Mode</span>
                     </div>
                     <div className="flex flex-col gap-1">
@@ -99,15 +99,15 @@ const LineConnectPopover = ({ lineConnectMode, setLineConnectMode, size = 'norma
                                     className={cn(
                                         "flex flex-col items-start p-2 rounded-lg text-left transition-all border cursor-pointer",
                                         isSelected
-                                            ? "bg-cyan-950/50 border-cyan-800/80 text-cyan-300 shadow-sm"
-                                            : "bg-slate-950/40 border-slate-800 text-slate-300 hover:bg-slate-800/60 hover:border-slate-700"
+                                            ? "bg-accent-50 border-accent-300 text-accent-800 shadow-xs"
+                                            : "bg-zinc-50/70 border-zinc-200 text-zinc-700 hover:bg-zinc-100 hover:border-zinc-300"
                                     )}
                                 >
                                     <div className="flex items-center justify-between w-full">
-                                        <span className="text-xs font-bold text-slate-200">{option.name}</span>
-                                        {isSelected && <span className="w-2 h-2 rounded-full bg-cyan-400 shadow-sm shadow-cyan-400/50" />}
+                                        <span className="text-xs font-bold text-zinc-900">{option.name}</span>
+                                        {isSelected && <span className="w-2 h-2 rounded-full bg-accent-600" />}
                                     </div>
-                                    <span className="text-[10px] text-slate-400 mt-0.5 leading-tight">{option.subtitle}</span>
+                                    <span className="text-[10px] text-zinc-600 mt-0.5 leading-tight">{option.subtitle}</span>
                                 </button>
                             );
                         })}
@@ -144,15 +144,24 @@ const BarCustomTooltip = ({
     return (
         <div className={cn(
             "p-3 rounded-xl border shadow-2xl backdrop-blur-md z-[100000] min-w-[220px] max-w-sm flex flex-col gap-2 font-sans select-none animate-in fade-in zoom-in-95 duration-100",
-            theme === 'dark' 
-                ? "bg-slate-900/95 border-slate-700/80 text-slate-200" 
-                : "bg-white/95 border-slate-200 text-slate-800 shadow-slate-300"
+            theme === 'dark'
+                ? "bg-slate-900/95 border-slate-700/80 text-slate-200"
+                : "surface-light bg-white/95 border-zinc-200 text-zinc-800 shadow-lg"
         )}>
-            <div className="flex items-center justify-between border-b border-slate-700/50 pb-1.5 mb-1">
-                <span className="text-xs font-black uppercase tracking-wider text-cyan-400">
+            <div className={cn(
+                "flex items-center justify-between border-b pb-1.5 mb-1",
+                theme === 'dark' ? "border-slate-700/50" : "border-zinc-200"
+            )}>
+                <span className={cn(
+                    "text-xs font-black uppercase tracking-wider",
+                    theme === 'dark' ? "text-cyan-400" : "text-accent-700"
+                )}>
                     {label}
                 </span>
-                <span className="text-[10px] text-slate-400 font-mono">
+                <span className={cn(
+                    "text-[10px] font-mono",
+                    theme === 'dark' ? "text-slate-400" : "text-zinc-500"
+                )}>
                     {metricLabel}
                 </span>
             </div>
@@ -172,32 +181,37 @@ const BarCustomTooltip = ({
                     }
 
                     return (
-                        <div key={benchmarkKey} className="flex flex-col gap-0.5 py-1 border-b border-slate-800/40 last:border-0">
+                        <div key={benchmarkKey} className={cn(
+                            "flex flex-col gap-0.5 py-1 border-b last:border-0",
+                            theme === 'dark' ? "border-slate-800/40" : "border-zinc-100"
+                        )}>
                             <div className="flex items-center justify-between gap-3">
                                 <div className="flex items-center gap-1.5 min-w-0">
                                     <div className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: item.fill || item.color }} />
                                     <span className={cn(
                                         "text-xs truncate font-semibold",
-                                        isBaseline ? "text-amber-300 font-bold" : (theme === 'dark' ? "text-slate-200" : "text-slate-800")
+                                        isBaseline
+                                            ? (theme === 'dark' ? "text-amber-300 font-bold" : "text-amber-700 font-bold")
+                                            : (theme === 'dark' ? "text-slate-200" : "text-zinc-800")
                                     )} title={displayName}>
                                         {isBaseline ? `★ ${displayName}` : displayName}
                                     </span>
                                 </div>
-                                <span className={cn("text-xs font-mono font-bold flex-shrink-0", theme === 'dark' ? "text-white" : "text-slate-900")}>
+                                <span className={cn("text-xs font-mono font-bold flex-shrink-0", theme === 'dark' ? "text-slate-100" : "text-zinc-900")}>
                                     {formattedVal}
                                 </span>
                             </div>
 
                             {diffPercent !== null && (
                                 <div className="flex items-center justify-end gap-1 text-[10px] font-mono">
-                                    <span className="text-slate-500">vs baseline:</span>
+                                    <span className={theme === 'dark' ? "text-slate-400" : "text-zinc-500"}>vs baseline:</span>
                                     <span className={cn(
                                         "font-bold",
-                                        diffPercent === 0 
-                                            ? "text-slate-400" 
-                                            : (isHigherBetter 
-                                                ? (diffPercent > 0 ? "text-emerald-400" : "text-rose-400")
-                                                : (diffPercent < 0 ? "text-emerald-400" : "text-rose-400")
+                                        diffPercent === 0
+                                            ? (theme === 'dark' ? "text-slate-400" : "text-zinc-500")
+                                            : (isHigherBetter
+                                                ? (diffPercent > 0 ? (theme === 'dark' ? "text-emerald-400" : "text-emerald-700") : (theme === 'dark' ? "text-rose-400" : "text-rose-700"))
+                                                : (diffPercent < 0 ? (theme === 'dark' ? "text-emerald-400" : "text-emerald-700") : (theme === 'dark' ? "text-rose-400" : "text-rose-700"))
                                             )
                                     )}>
                                         {diffPercent > 0 ? `+${diffPercent.toFixed(1)}%` : `${diffPercent.toFixed(1)}%`}
@@ -206,7 +220,7 @@ const BarCustomTooltip = ({
                             )}
 
                             {raw && (raw.metadata?.hardware || raw.hardware || raw.metadata?.machine_type) && (
-                                <div className="text-[9.5px] text-slate-400/80 truncate pl-4">
+                                <div className={cn("text-[9.5px] truncate pl-4", theme === 'dark' ? "text-slate-400" : "text-zinc-500")}>
                                     {raw.metadata?.hardware || raw.hardware || raw.metadata?.machine_type}
                                 </div>
                             )}
@@ -223,7 +237,7 @@ export const ThroughputCostChart = (props) => {
         tputType, setTputType, yQualityMode, setYQualityMode, chartMode, setChartMode,
         xQualityMode, setXQualityMode, costMode, setCostMode, showPerChip, setShowPerChip,
         showLabels, setShowLabels, showDataLabels, setShowDataLabels, showPareto, setShowPareto,
-        qualityMetrics, allModels, selectedModels, filteredData, getBenchmarkKey, theme,
+        qualityMetrics, selectedModels, filteredData, getBenchmarkKey, theme,
         isZoomEnabled, setIsZoomEnabled, zoomDomain, setZoomDomain, chartContainerRef,
         isDragging, setIsDragging, lastMouseRef, chartColorMode, setChartColorMode,
         metricAvailability, filteredBySource, xAxisMax, setXAxisMax,
@@ -241,6 +255,7 @@ export const ThroughputCostChart = (props) => {
     const containerRef = chartContainerRef || localContainerRef;
     const [pinnedPopover, setPinnedPopover] = React.useState(null);
     const [hoveredPointCoord, setHoveredPointCoord] = React.useState(null);
+    const lastHoverCoordRef = React.useRef(null);
     const pinnedPopoverRef = React.useRef(null);
 
     const handlePointClick = (e, payloadInfo, benchmarkKey, color, currentXLabel, currentYLabel, chartId) => {
@@ -370,8 +385,13 @@ export const ThroughputCostChart = (props) => {
         const { cx, cy, payload: d, key } = props;
         if (cx == null || cy == null || !d) return null;
 
-        if (hoveredPointCoord?.x !== cx || hoveredPointCoord?.y !== cy || hoveredPointCoord?.chartId !== chartId) {
-            setHoveredPointCoord({ x: cx, y: cy, chartId });
+        if (
+            lastHoverCoordRef.current?.x !== cx ||
+            lastHoverCoordRef.current?.y !== cy ||
+            lastHoverCoordRef.current?.chartId !== chartId
+        ) {
+            lastHoverCoordRef.current = { x: cx, y: cy, chartId };
+            queueMicrotask(() => setHoveredPointCoord({ x: cx, y: cy, chartId }));
         }
 
         const isPinned = isPointPinned(d, benchmarkKey, chartId);
@@ -448,193 +468,163 @@ export const ThroughputCostChart = (props) => {
         };
     }, [pinnedPopover]);
 
+    React.useEffect(() => {
+        if (tputType === 'mmlu' || tputType === 'arena') {
+            setTputType('quality');
+            setYQualityMode(tputType === 'mmlu' ? 'mmlu_pro' : 'arena_score_text');
+        }
+        if (chartMode === 'mmlu' || chartMode === 'arena') {
+            setChartMode('quality');
+            setXQualityMode(chartMode === 'mmlu' ? 'mmlu_pro' : 'arena_score_text');
+        }
+    }, [tputType, chartMode, setTputType, setYQualityMode, setChartMode, setXQualityMode]);
+
     const validData = (filteredData && filteredData.length > 0)
         ? filteredData
         : (filteredBySource || []).filter(d => !selectedModels || selectedModels.size === 0 || selectedModels.has(d.model));
     const canShowPerChip = validData.length > 0 && validData.every(d => getAcceleratorCount(d) > 0);
 
-    return (
-      <div className="grid grid-cols-1 gap-4 mb-4">
-        {(() => {
-            // Determine Y-Axis based on Tput Type
-            let yKey = 'throughput';
-            let yLabel = 'Output Tokens/sec';
-            
-            // Priority selection for Y-Axis
-            if (tputType === 'stage') {
-                yKey = 'stage';
-                yLabel = 'Stage';
-            } else if (tputType === 'quality') {
-                if (yQualityMode === 'mmlu_pro') {
-                    yKey = 'quality.mmlu_pro';
-                    yLabel = 'MMLU-Pro (%)';
-                } else if (yQualityMode === 'arena_score_text') {
-                    yKey = 'quality.arena';
-                    yLabel = 'Arena Score (Text)';
-                } else if (yQualityMode === 'live_code_bench') {
-                    yKey = 'quality.live_code_bench';
-                    yLabel = 'LiveCodeBench (%)';
-                }
-            } else if (tputType === 'input') {
-                yKey = 'metrics.input_tput';
-                yLabel = 'Input Tokens/sec';
-            } else if (tputType === 'total') {
-                yKey = 'metrics.total_tput';
-                yLabel = 'Total Tokens/sec';
-            } else if (tputType === 'qps') {
-                yKey = 'metrics.request_rate';
-                yLabel = 'Queries Per Second (QPS)';
-            } else if (tputType === 'cost') {
-                yKey = `metrics.cost.${costMode}`;
-                yLabel = `Cost ($/1M Tokens) - ${costMode.replace('_', ' ').toUpperCase()}`;
+    const isTputApplicable = tputType !== 'cost' && tputType !== 'quality' && tputType !== 'stage';
+    const canTogglePerChip = canShowPerChip && isTputApplicable;
+    const isBarMode = chartMode === 'stage' || tputType === 'stage';
+    const isVerticalLayout = tputType === 'stage';
+
+    const { xKey, xLabel, yLabel, chartTitle, config } = useMemo(() => {
+        let nextYKey = 'throughput';
+        let nextYLabel = 'Output Tokens/sec';
+
+        if (tputType === 'stage') {
+            nextYKey = 'stage';
+            nextYLabel = 'Stage';
+        } else if (tputType === 'quality') {
+            if (yQualityMode === 'mmlu_pro') {
+                nextYKey = 'quality.mmlu_pro';
+                nextYLabel = 'MMLU-Pro (%)';
+            } else if (yQualityMode === 'arena_score_text') {
+                nextYKey = 'quality.arena';
+                nextYLabel = 'Arena Score (Text)';
+            } else if (yQualityMode === 'live_code_bench') {
+                nextYKey = 'quality.live_code_bench';
+                nextYLabel = 'LiveCodeBench (%)';
             }
+        } else if (tputType === 'input') {
+            nextYKey = 'metrics.input_tput';
+            nextYLabel = 'Input Tokens/sec';
+        } else if (tputType === 'total') {
+            nextYKey = 'metrics.total_tput';
+            nextYLabel = 'Total Tokens/sec';
+        } else if (tputType === 'qps') {
+            nextYKey = 'metrics.request_rate';
+            nextYLabel = 'Queries Per Second (QPS)';
+        } else if (tputType === 'cost') {
+            nextYKey = `metrics.cost.${costMode}`;
+            nextYLabel = `Cost ($/1M Tokens) - ${costMode.replace('_', ' ').toUpperCase()}`;
+        }
 
-            // Compatibility fix if coming from old URL
-            if (tputType === 'mmlu' || tputType === 'arena') {
-                setTputType('quality');
-                setYQualityMode(tputType === 'mmlu' ? 'mmlu_pro' : 'arena_score_text');
+        if (isTputApplicable && showPerChip) nextYLabel += ' per Chip';
+
+        let nextXKey = 'time_per_output_token';
+        let nextXLabel = 'Time Per Output Token (ms)';
+
+        if (chartMode === 'stage') {
+            nextXKey = 'stage';
+            nextXLabel = 'Stage';
+        } else if (chartMode === 'quality') {
+            if (xQualityMode === 'mmlu_pro') {
+                nextXKey = 'quality.mmlu_pro';
+                nextXLabel = 'MMLU-Pro (%)';
+            } else if (xQualityMode === 'arena_score_text') {
+                nextXKey = 'quality.arena';
+                nextXLabel = 'Arena Score (Text)';
+            } else if (xQualityMode === 'live_code_bench') {
+                nextXKey = 'quality.live_code_bench';
+                nextXLabel = 'LiveCodeBench (%)';
             }
-            if (chartMode === 'mmlu' || chartMode === 'arena') {
-                setChartMode('quality');
-                setXQualityMode(chartMode === 'mmlu' ? 'mmlu_pro' : 'arena_score_text');
-            }
-            
-            const isTputApplicable = tputType !== 'cost' && tputType !== 'quality' && tputType !== 'stage';
-            const canTogglePerChip = canShowPerChip && isTputApplicable;
+        } else if (chartMode === 'ntpot') {
+            nextXKey = 'metrics.ntpot';
+            nextXLabel = 'Normalized TPOT (ms)';
+        } else if (chartMode === 'ttft') {
+            nextXKey = 'metrics.ttft.mean';
+            nextXLabel = 'Time To First Token (ms)';
+        } else if (chartMode === 'itl') {
+            nextXKey = 'metrics.itl';
+            nextXLabel = 'Inter Token Latency (ms)';
+        } else if (chartMode === 'tokens_per_sec') {
+            nextXKey = 'tokens_per_second';
+            nextXLabel = 'Throughput (Tokens / Sec (1 / ITL))';
+        } else if (chartMode === 'lat') {
+            nextXKey = 'metrics.e2e_latency';
+            nextXLabel = 'E2E Latency (ms)';
+        } else if (chartMode === 'mmlu') {
+            nextXKey = 'quality.mmlu_pro';
+            nextXLabel = 'MMLU-Pro (%)';
+        } else if (chartMode === 'arena') {
+            nextXKey = 'quality.arena';
+            nextXLabel = 'Arena Score (Text)';
+        }
 
-            if (isTputApplicable && showPerChip) yLabel += ' per Chip';
+        const nextChartTitle = isBarMode
+            ? (isVerticalLayout ? `${nextXLabel} by Stage` : `${nextYLabel} by Stage`)
+            : `${nextYLabel} vs ${nextXLabel.replace(' (ms)', '')}`;
 
-            // Determine X-Axis based on Chart Mode
-            let xKey = "time_per_output_token";
-            let xLabel = "Time Per Output Token (ms)";
-            
-            if (chartMode === 'stage') {
-                xKey = 'stage';
-                xLabel = 'Stage';
-            } else if (chartMode === 'quality') {
-                if (xQualityMode === 'mmlu_pro') {
-                    xKey = 'quality.mmlu_pro';
-                    xLabel = 'MMLU-Pro (%)';
-                } else if (xQualityMode === 'arena_score_text') {
-                    xKey = 'quality.arena';
-                    xLabel = 'Arena Score (Text)';
-                } else if (xQualityMode === 'live_code_bench') {
-                    xKey = 'quality.live_code_bench';
-                    xLabel = 'LiveCodeBench (%)';
-                }
-            } else if (chartMode === 'ntpot') {
-                xKey = 'metrics.ntpot';
-                xLabel = 'Normalized TPOT (ms)';
-            } else if (chartMode === 'ttft') {
-                xKey = 'metrics.ttft.mean';
-                xLabel = 'Mean TTFT (ms)';
-            } else if (chartMode === 'itl') {
-                xKey = 'metrics.itl';
-                xLabel = 'Inter-Token Latency (ms)';
-            } else if (chartMode === 'tokens_per_sec') {
-                xKey = 'tokens_per_second';
-                xLabel = 'Throughput (Tokens/sec)';
-            } else if (chartMode === 'lat') {
-                xKey = 'metrics.e2e_latency';
-                xLabel = 'E2E Latency (ms)';
-            }
-            // 1. Calculate Data Bounds
-            const getVal = (obj, key) => getValHelper(obj, key, qualityMetrics);
+        const filterFn = (d) => {
+            const rawX = getValHelper(d, nextXKey, qualityMetrics);
+            const rawY = getValHelper(d, nextYKey, qualityMetrics);
+            const isStageZero = d.workload?.stage === 0 || d.prism_stage_index === 0 || d.stageIndex === 0 || d.stage === 0 || d.metadata?.stage_index === 0;
+            const valX = rawX ?? (isStageZero ? 0 : null);
+            const valY = rawY ?? (isStageZero ? 0 : null);
+            if (valX === null || valX === undefined || valY === null || valY === undefined) return false;
+            const xVal = Number(valX);
+            const yVal = Number(valY);
+            return !isNaN(xVal) && xVal >= 0 && !isNaN(yVal) && yVal >= 0;
+        };
 
-            // Filter Function Builder
-            // Allow 0 for valid baseline/stage-0 metrics (e.g. 0 QPS or 0 ms) while excluding missing/null/negative data
-            const createFilter = (xKey) => (d) => {
-                 const rawX = getVal(d, xKey);
-                 const rawY = getVal(d, yKey);
-                 const isStageZero = d.workload?.stage === 0 || d.prism_stage_index === 0 || d.stageIndex === 0 || d.stage === 0 || d.metadata?.stage_index === 0;
-                 const valX = rawX ?? (isStageZero ? 0 : null);
-                 const valY = rawY ?? (isStageZero ? 0 : null);
-                 if (valX === null || valX === undefined || valY === null || valY === undefined) return false;
-                 const xVal = Number(valX);
-                 const yVal = Number(valY);
-                 return !isNaN(xVal) && xVal >= 0 && !isNaN(yVal) && yVal >= 0;
-            };
+        return {
+            xKey: nextXKey,
+            xLabel: nextXLabel,
+            yKey: nextYKey,
+            yLabel: nextYLabel,
+            chartTitle: nextChartTitle,
+            config: {
+                title: nextChartTitle,
+                xKey: nextXKey,
+                xLabel: nextXLabel,
+                yKey: nextYKey,
+                yLabel: nextYLabel,
+                filterFn,
+            },
+        };
+    }, [tputType, yQualityMode, costMode, isTputApplicable, showPerChip, chartMode, xQualityMode, isBarMode, isVerticalLayout, qualityMetrics]);
 
-            const isBarMode = chartMode === 'stage' || tputType === 'stage';
-            const isVerticalLayout = tputType === 'stage';
+    const getVal = (obj, key) => getValHelper(obj, key, qualityMetrics);
 
-            let filterFn = createFilter(xKey);
-
-            if (chartMode === 'lat') {
-                xKey = "metrics.e2e_latency";
-                xLabel = "E2E Latency (ms)";
-                filterFn = createFilter(xKey);
-            } else if (chartMode === 'ntpot') {
-                xKey = "metrics.ntpot";
-                xLabel = "Normalized TPOT (ms)";
-                filterFn = createFilter(xKey);
-            } else if (chartMode === 'ttft') {
-                xKey = "metrics.ttft.mean";
-                xLabel = "Time To First Token (ms)";
-                filterFn = createFilter(xKey);
-            } else if (chartMode === 'itl') {
-                xKey = "metrics.itl";
-                xLabel = "Inter Token Latency (ms)";
-                filterFn = createFilter(xKey);
-            } else if (chartMode === 'tokens_per_sec') {
-                xKey = "tokens_per_second";
-                xLabel = "Tokens / Sec (1 / ITL)";
-                filterFn = createFilter(xKey);
-            } else if (chartMode === 'mmlu') {
-                xKey = "quality.mmlu_pro";
-                xLabel = "MMLU-Pro (%)";
-                filterFn = createFilter(xKey);
-            } else if (chartMode === 'arena') {
-                xKey = "quality.arena";
-                xLabel = "Arena Score (Text)";
-                filterFn = createFilter(xKey);
-            } else if (chartMode === 'stage') {
-                xKey = "stage";
-                xLabel = "Stage";
-                filterFn = createFilter(xKey);
-            }
-
-            const chartTitle = isBarMode
-                ? (isVerticalLayout ? `${xLabel} by Stage` : `${yLabel} by Stage`)
-                : `${yLabel} vs ${xLabel.replace(' (ms)', '')}`;
-
-            const config = {
-                title: chartTitle,
-                xKey,
-                xLabel,
-                yKey,
-                yLabel,
-                filterFn
-            };
-
-            // 1. Calculate Data Bounds
-            const { visibleDataPoints, uniqueBenchmarks, baselineSeries, paretoData, autoX, autoY, barChartData } = useMemo(() => {
-                return computeThroughputChartData({
-                    filteredData,
-                    config,
-                    getBenchmarkKey,
-                    baselineBenchmarkKey,
-                    showPareto,
-                    tputType,
-                    isLogScaleX,
-                    xAxisMax,
-                    isBarMode,
-                    isVerticalLayout,
-                    selectedBenchmarks,
-                    showPerChip,
-                    qualityMetrics
-                });
-            }, [filteredData, config, getBenchmarkKey, baselineBenchmarkKey, showPareto, tputType, isLogScaleX, xAxisMax, isBarMode, isVerticalLayout, selectedBenchmarks, showPerChip, qualityMetrics]);
+    const { visibleDataPoints, uniqueBenchmarks, baselineSeries, paretoData, autoX, autoY, barChartData } = useMemo(() => {
+        return computeThroughputChartData({
+            filteredData,
+            config,
+            getBenchmarkKey,
+            baselineBenchmarkKey,
+            showPareto,
+            tputType,
+            isLogScaleX,
+            xAxisMax,
+            isBarMode,
+            isVerticalLayout,
+            selectedBenchmarks,
+            showPerChip,
+            qualityMetrics
+        });
+    }, [filteredData, config, getBenchmarkKey, baselineBenchmarkKey, showPareto, tputType, isLogScaleX, xAxisMax, isBarMode, isVerticalLayout, selectedBenchmarks, showPerChip, qualityMetrics]);
 
             const curX = zoomDomain?.x || autoX;
             const curY = zoomDomain?.y || autoY;
 
             // 2. Interaction Handlers
             const handleWheel = (e) => {
-                if (!isZoomEnabled || !chartContainerRef.current) return;
+                if (!isZoomEnabled || !containerRef.current) return;
                 e.preventDefault();
                 
-                const { left, top, width, height } = chartContainerRef.current.getBoundingClientRect();
+                const { left, top, width, height } = containerRef.current.getBoundingClientRect();
                 const chartMargin = { left: 60, right: 30, top: 45, bottom: 45 };
                 const chartWidth = width - chartMargin.left - chartMargin.right;
                 const chartHeight = height - chartMargin.top - chartMargin.bottom;
@@ -678,10 +668,10 @@ export const ThroughputCostChart = (props) => {
             };
 
             const handleMouseMove = (e) => {
-                if (!isZoomEnabled || !isDragging || !lastMouseRef.current || !chartContainerRef.current) return;
+                if (!isZoomEnabled || !isDragging || !lastMouseRef.current || !containerRef.current) return;
                 e.preventDefault();
 
-                const { width, height } = chartContainerRef.current.getBoundingClientRect();
+                const { width, height } = containerRef.current.getBoundingClientRect();
                 const chartMargin = { left: 60, right: 30, top: 45, bottom: 45 };
                 const chartWidth = width - chartMargin.left - chartMargin.right;
                 const chartHeight = height - chartMargin.top - chartMargin.bottom;
@@ -725,19 +715,33 @@ export const ThroughputCostChart = (props) => {
             };
 
             // 3. Color Logic (Spectrum)
-            // Pre-defined categorical palettes (array of lightness-varied color series)
-            const categoricalPalettes = [
-                 ['#3b82f6', '#60a5fa', '#93c5fd', '#2563eb', '#1d4ed8'], // Blue
-                 ['#ef4444', '#f87171', '#fca5a5', '#dc2626', '#b91c1c'], // Red
-                 ['#10b981', '#34d399', '#6ee7b7', '#059669', '#047857'], // Emerald
-                 ['#f59e0b', '#fbbf24', '#fcd34d', '#d97706', '#b45309'], // Amber
-                 ['#8b5cf6', '#a78bfa', '#c4b5fd', '#7c3aed', '#6d28d9'], // Violet
-                 ['#ec4899', '#f472b6', '#fbcfe8', '#db2777', '#be185d'], // Pink
-                 ['#06b6d4', '#22d3ee', '#67e8f9', '#0891b2', '#155e75'], // Cyan
-                 ['#84cc16', '#a3e635', '#bef264', '#65a30d', '#4d7c0f'], // Lime
-                 ['#6366f1', '#818cf8', '#a5b4fc', '#4f46e5', '#4338ca'], // Indigo
-                 ['#14b8a6', '#5eead4', '#99f6e4', '#0d9488', '#0f766e'], // Teal
-            ];
+            // One base hue per family from CHART_SERIES. Sibling series within a
+            // family (slot 0..4) share the hue and are told apart by opacity
+            // (SHADE_OPACITY) rather than by extra hues outside the palette.
+            const chartTheme = getChartTheme();
+            const SHADE_OPACITY = [1, 0.7, 0.5, 0.85, 0.35];
+            const shades = (c) => [c, c, c, c, c];
+            const colorPalettes = {
+                'h100': shades(CHART_SERIES[5]), // Blue
+                'a100': shades(CHART_SERIES[0]), // Green
+                'h200': shades(CHART_SERIES[6]), // Orange
+                'b200': shades(CHART_SERIES[1]), // Sky (Distinct from H200)
+                'gb200':shades(CHART_SERIES[4]), // Pink
+
+                // TPUs - Google Hardware Group
+                'tpu':    shades(CHART_SERIES[4]), // Pink (v7 fallback)
+                'tpu_v5': shades(CHART_SERIES[5]), // Blue (v5)
+                'tpu_v6': shades(CHART_SERIES[3]), // Purple (v6)
+                'tpu_v7': shades(CHART_SERIES[4]), // Pink (v7)
+
+                'l4':   shades(CHART_SERIES[2]), // Amber
+                'rtx':  shades(chartTheme.muted), // Neutral
+                'mi300':shades(CHART_SERIES[0]), // Green
+                'other':shades(chartTheme.muted)  // Neutral
+            };
+
+            // Generic (non-hardware) groups walk the fixed series order.
+            const categoricalPalette = (groupIndex) => shades(seriesColor(groupIndex));
 
             const modelColorMap = new Map();
             const benchmarkColorMap = new Map();
@@ -822,7 +826,7 @@ export const ThroughputCostChart = (props) => {
             });
 
             // Assign Colors
-            // Cycle through categoricalPalettes dynamically using modulo on sorted group keys
+            // Assign Colors using CVD-safe palette (known hardware palettes or dynamic series order)
             
             // Stable sort keys to ensure color stability
             const sortedGroupKeys = Object.keys(colorGroups).sort((a, b) => {
@@ -879,12 +883,17 @@ export const ThroughputCostChart = (props) => {
                 return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
             });
             
+            const benchmarkShadeMap = new Map(); // benchmarkKey -> opacity for its sibling slot
             sortedGroupKeys.forEach((key, groupIndex) => {
-                const palette = categoricalPalettes[groupIndex % categoricalPalettes.length];
+                const palette = (chartColorMode === 'hardware' && colorPalettes[key])
+                    ? colorPalettes[key]
+                    : categoricalPalette(groupIndex);
 
                 colorGroups[key].forEach((benchmarkKey, i) => {
-                    const color = palette[i % palette.length];
+                    const slot = i % palette.length;
+                    const color = palette[slot];
                     benchmarkColorMap.set(benchmarkKey, color);
+                    benchmarkShadeMap.set(benchmarkKey, SHADE_OPACITY[slot]);
                     const sample = visibleDataPoints.find(d => d.benchmarkKey === benchmarkKey);
                     if (sample) modelColorMap.set(sample.model, color);
                 });
@@ -1051,15 +1060,16 @@ export const ThroughputCostChart = (props) => {
                 };
 
                 return (
-                    <div className="bg-slate-900/80 border border-slate-700/60 rounded-2xl shadow-2xl flex flex-col w-full min-h-[495px] overflow-visible backdrop-blur-sm relative">
+                    <div className="grid grid-cols-1 gap-4 mb-4">
+                        <div className="bg-slate-900/80 border border-slate-700/60 rounded-2xl shadow-2xl flex flex-col w-full min-h-[495px] overflow-visible backdrop-blur-sm relative">
                         <div className="flex flex-col w-full h-full">
                             {/* Drawer Chart Header */}
                             <div className="px-6 py-4 border-b border-slate-800 bg-slate-900/85 flex justify-between items-center gap-6 shadow-sm rounded-t-2xl">
                                 <div className="flex flex-col gap-1">
-                                    <h3 className="text-base font-bold text-white font-mono">
+                                    <h3 className="text-base font-bold text-slate-100 font-mono">
                                         {chartTitle}
                                     </h3>
-                                    <div className="text-[10px] text-slate-500 font-medium font-sans">
+                                    <div className="text-tiny text-slate-500 font-medium font-sans">
                                         Toggle axis dimensions, normalizations and filters below
                                     </div>
                                 </div>
@@ -1067,7 +1077,7 @@ export const ThroughputCostChart = (props) => {
                                     <LineConnectPopover lineConnectMode={lineConnectMode} setLineConnectMode={setLineConnectMode} />
                                     <button 
                                         onClick={() => setShowFilters(!showFilters)} 
-                                        className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-350 hover:text-white rounded-lg transition-all text-[10px] font-extrabold uppercase tracking-wider border border-slate-800 hover:border-slate-700"
+                                        className="label-caps flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-slate-100 rounded-lg transition-all border border-slate-700"
                                     >
                                         Filters
                                         {showFilters ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
@@ -1081,33 +1091,33 @@ export const ThroughputCostChart = (props) => {
                                     <div className="flex flex-col gap-3.5">
                                         {/* X-Axis Group */}
                                         <div className="flex items-center gap-3">
-                                             <span className="text-[10px] text-slate-450 font-extrabold uppercase tracking-wider w-16">X-Axis:</span>
+                                             <span className="label-caps text-slate-400 w-16">X-Axis:</span>
                                              <div className="flex flex-wrap bg-slate-950/60 border border-slate-800/80 rounded-lg p-0.5 gap-0.5">
-                                                 <button onClick={() => switchMode('tpot')} className={cn('px-2.5 py-1 text-[9.5px] font-extrabold uppercase tracking-wider rounded-md transition-all', chartMode === 'tpot' ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-white')}>TPOT</button>
-                                                 <button onClick={() => switchMode('ntpot')} className={cn('px-2.5 py-1 text-[9.5px] font-extrabold uppercase tracking-wider rounded-md transition-all', chartMode === 'ntpot' ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-white')}>NTPOT</button>
-                                                 <button onClick={() => switchMode('ttft')} className={cn('px-2.5 py-1 text-[9.5px] font-extrabold uppercase tracking-wider rounded-md transition-all', chartMode === 'ttft' ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-white')}>TTFT</button>
-                                                 <button onClick={() => switchMode('itl')} className={cn('px-2.5 py-1 text-[9.5px] font-extrabold uppercase tracking-wider rounded-md transition-all', chartMode === 'itl' ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-white')}>ITL</button>
-                                                 <button onClick={() => switchMode('lat')} className={cn('px-2.5 py-1 text-[9.5px] font-extrabold uppercase tracking-wider rounded-md transition-all', chartMode === 'lat' ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-white')}>E2E Latency</button>
-                                                 <button onClick={() => switchMode('stage')} className={cn('px-2.5 py-1 text-[9.5px] font-extrabold uppercase tracking-wider rounded-md transition-all', chartMode === 'stage' ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-white')}>Stage</button>
+                                                 <button onClick={() => switchMode('tpot')} className={cn('label-caps px-2.5 py-1 rounded-md transition-all', chartMode === 'tpot' ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-white')}>TPOT</button>
+                                                 <button onClick={() => switchMode('ntpot')} className={cn('label-caps px-2.5 py-1 rounded-md transition-all', chartMode === 'ntpot' ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-white')}>NTPOT</button>
+                                                 <button onClick={() => switchMode('ttft')} className={cn('label-caps px-2.5 py-1 rounded-md transition-all', chartMode === 'ttft' ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-white')}>TTFT</button>
+                                                 <button onClick={() => switchMode('itl')} className={cn('label-caps px-2.5 py-1 rounded-md transition-all', chartMode === 'itl' ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-white')}>ITL</button>
+                                                 <button onClick={() => switchMode('lat')} className={cn('label-caps px-2.5 py-1 rounded-md transition-all', chartMode === 'lat' ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-white')}>E2E Latency</button>
+                                                 <button onClick={() => switchMode('stage')} className={cn('label-caps px-2.5 py-1 rounded-md transition-all', chartMode === 'stage' ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-white')}>Stage</button>
                                              </div>
                                          </div>
 
                                         {/* Y-Axis Group */}
                                         <div className="flex items-center gap-3">
-                                             <span className="text-[10px] text-slate-450 font-extrabold uppercase tracking-wider w-16">Y-Axis:</span>
+                                             <span className="label-caps text-slate-400 w-16">Y-Axis:</span>
                                              <div className="flex flex-wrap bg-slate-950/60 border border-slate-800/80 rounded-lg p-0.5 gap-0.5">
-                                                 <button onClick={() => switchTput('output')} className={cn('px-2.5 py-1 text-[9.5px] font-extrabold uppercase tracking-wider rounded-md transition-all', tputType === 'output' ? 'bg-emerald-600 text-white shadow' : 'text-slate-400 hover:text-white')}>Output</button>
-                                                 <button onClick={() => metricAvailability?.input !== false && switchTput('input')} disabled={metricAvailability?.input === false} className={cn('px-2.5 py-1 text-[9.5px] font-extrabold uppercase tracking-wider rounded-md transition-all', metricAvailability?.input === false ? 'text-slate-700 cursor-not-allowed opacity-40' : tputType === 'input' ? 'bg-emerald-600 text-white shadow' : 'text-slate-400 hover:text-white')}>Input</button>
-                                                 <button onClick={() => metricAvailability?.total !== false && switchTput('total')} disabled={metricAvailability?.total === false} className={cn('px-2.5 py-1 text-[9.5px] font-extrabold uppercase tracking-wider rounded-md transition-all', metricAvailability?.total === false ? 'text-slate-700 cursor-not-allowed opacity-40' : tputType === 'total' ? 'bg-emerald-600 text-white shadow' : 'text-slate-400 hover:text-white')}>Total</button>
-                                                 <button onClick={() => metricAvailability?.qps !== false && switchTput('qps')} disabled={metricAvailability?.qps === false} className={cn('px-2.5 py-1 text-[9.5px] font-extrabold uppercase tracking-wider rounded-md transition-all', metricAvailability?.qps === false ? 'text-slate-700 cursor-not-allowed opacity-40' : tputType === 'qps' ? 'bg-emerald-600 text-white shadow' : 'text-slate-400 hover:text-white')}>QPS</button>
-                                                 <button onClick={() => metricAvailability?.cost !== false && switchTput('cost')} disabled={metricAvailability?.cost === false} className={cn('px-2.5 py-1 text-[9.5px] font-extrabold uppercase tracking-wider rounded-md transition-all', metricAvailability?.cost === false ? 'text-slate-700 cursor-not-allowed opacity-40' : tputType === 'cost' ? 'bg-emerald-600 text-white shadow' : 'text-slate-400 hover:text-white')}>Cost</button>
-                                                 <button onClick={() => switchTput('stage')} className={cn('px-2.5 py-1 text-[9.5px] font-extrabold uppercase tracking-wider rounded-md transition-all', tputType === 'stage' ? 'bg-emerald-600 text-white shadow' : 'text-slate-400 hover:text-white')}>Stage</button>
+                                                 <button onClick={() => switchTput('output')} className={cn('label-caps px-2.5 py-1 rounded-md transition-all', tputType === 'output' ? 'bg-emerald-600 text-white shadow' : 'text-slate-400 hover:text-white')}>Output</button>
+                                                 <button onClick={() => metricAvailability?.input !== false && switchTput('input')} disabled={metricAvailability?.input === false} className={cn('label-caps px-2.5 py-1 rounded-md transition-all', metricAvailability?.input === false ? 'text-slate-700 cursor-not-allowed opacity-40' : tputType === 'input' ? 'bg-emerald-600 text-white shadow' : 'text-slate-400 hover:text-white')}>Input</button>
+                                                 <button onClick={() => metricAvailability?.total !== false && switchTput('total')} disabled={metricAvailability?.total === false} className={cn('label-caps px-2.5 py-1 rounded-md transition-all', metricAvailability?.total === false ? 'text-slate-700 cursor-not-allowed opacity-40' : tputType === 'total' ? 'bg-emerald-600 text-white shadow' : 'text-slate-400 hover:text-white')}>Total</button>
+                                                 <button onClick={() => metricAvailability?.qps !== false && switchTput('qps')} disabled={metricAvailability?.qps === false} className={cn('label-caps px-2.5 py-1 rounded-md transition-all', metricAvailability?.qps === false ? 'text-slate-700 cursor-not-allowed opacity-40' : tputType === 'qps' ? 'bg-emerald-600 text-white shadow' : 'text-slate-400 hover:text-white')}>QPS</button>
+                                                 <button onClick={() => metricAvailability?.cost !== false && switchTput('cost')} disabled={metricAvailability?.cost === false} className={cn('label-caps px-2.5 py-1 rounded-md transition-all', metricAvailability?.cost === false ? 'text-slate-700 cursor-not-allowed opacity-40' : tputType === 'cost' ? 'bg-emerald-600 text-white shadow' : 'text-slate-400 hover:text-white')}>Cost</button>
+                                                 <button onClick={() => switchTput('stage')} className={cn('label-caps px-2.5 py-1 rounded-md transition-all', tputType === 'stage' ? 'bg-emerald-600 text-white shadow' : 'text-slate-400 hover:text-white')}>Stage</button>
                                              </div>
                                              {tputType === 'cost' && (
                                                  <select 
                                                      value={costMode} 
                                                      onChange={(e) => setCostMode(e.target.value)}
-                                                     className="bg-slate-950 border border-slate-800 rounded-md text-[10px] px-2 py-1 text-slate-350 outline-none focus:border-cyan-500 font-mono"
+                                                     className="bg-slate-950 border border-slate-800 rounded-md text-tiny px-2 py-1 text-slate-300 outline-none focus:border-accent-600 font-mono"
                                                  >
                                                      <option value="spot">Spot</option>
                                                      <option value="on_demand">On Demand</option>
@@ -1122,29 +1132,29 @@ export const ThroughputCostChart = (props) => {
                                          <div className="flex flex-wrap items-center gap-3 justify-start lg:justify-end w-full">
                                              {/* Normalization & Scale Options */}
                                              <div className="flex items-center gap-1.5 bg-slate-950/60 border border-slate-800/80 rounded-lg p-0.5">
-                                                 <button onClick={() => setIsLogScaleX(!isLogScaleX)} className={cn('px-2.5 py-1 text-[9.5px] font-extrabold uppercase tracking-wider rounded-md transition-all', isLogScaleX ? 'bg-amber-600 text-white shadow' : 'text-slate-400 hover:text-white')}>Log Scale</button>
-                                                 <div className="h-3 w-px bg-slate-850" />
-                                                 <button onClick={() => canTogglePerChip && setShowPerChip(!showPerChip)} disabled={!canTogglePerChip} className={cn('px-2.5 py-1 text-[9.5px] font-extrabold uppercase tracking-wider rounded-md transition-all', !canTogglePerChip ? 'text-slate-700 cursor-not-allowed opacity-40' : showPerChip ? 'bg-blue-600 text-white shadow' : 'text-slate-400 hover:text-white')} title={canTogglePerChip ? "Normalize metric per chip" : "Available only for throughput and QPS metrics with known chip counts"}>Per Chip</button>
+                                                 <button onClick={() => setIsLogScaleX(!isLogScaleX)} className={cn('label-caps px-2.5 py-1 rounded-md transition-all', isLogScaleX ? 'bg-amber-600 text-white shadow' : 'text-slate-400 hover:text-slate-100')}>Log Scale</button>
+                                                 <div className="h-3 w-px bg-slate-800" />
+                                                 <button onClick={() => canTogglePerChip && setShowPerChip(!showPerChip)} disabled={!canTogglePerChip} className={cn('label-caps px-2.5 py-1 rounded-md transition-all', !canTogglePerChip ? 'text-slate-600 cursor-not-allowed opacity-40' : showPerChip ? 'bg-blue-600 text-white shadow' : 'text-slate-400 hover:text-slate-100')} title={canTogglePerChip ? "Normalize metric per chip" : "Available only for throughput and QPS metrics with known chip counts"}>Per Chip</button>
                                              </div>
 
                                              {/* Visual Toggles Group */}
                                              <div className="flex items-center gap-1.5 bg-slate-950/60 border border-slate-800/80 rounded-lg p-0.5">
-                                                 <button onClick={() => setShowLabels(!showLabels)} className={cn('px-2.5 py-1 text-[9.5px] font-extrabold uppercase tracking-wider rounded-md transition-all', showLabels ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-white')}>Labels</button>
-                                                 <button onClick={() => setShowDataLabels(!showDataLabels)} className={cn('px-2.5 py-1 text-[9.5px] font-extrabold uppercase tracking-wider rounded-md transition-all', showDataLabels ? 'bg-pink-600 text-white shadow' : 'text-slate-400 hover:text-white')}>Points</button>
-                                                 <button onClick={() => setShowPareto(!showPareto)} className={cn('px-2.5 py-1 text-[9.5px] font-extrabold uppercase tracking-wider rounded-md transition-all', showPareto ? 'bg-amber-500 text-white shadow' : 'text-slate-400 hover:text-white')}>Pareto</button>
+                                                 <button onClick={() => setShowLabels(!showLabels)} className={cn('label-caps px-2.5 py-1 rounded-md transition-all', showLabels ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-slate-100')}>Labels</button>
+                                                 <button onClick={() => setShowDataLabels(!showDataLabels)} className={cn('label-caps px-2.5 py-1 rounded-md transition-all', showDataLabels ? 'bg-pink-600 text-white shadow' : 'text-slate-400 hover:text-slate-100')}>Points</button>
+                                                 <button onClick={() => setShowPareto(!showPareto)} className={cn('label-caps px-2.5 py-1 rounded-md transition-all', showPareto ? 'bg-amber-500 text-white shadow' : 'text-slate-400 hover:text-slate-100')}>Pareto</button>
                                              </div>
 
                                              {/* Cap Input */}
                                              <div className="flex items-center gap-2 bg-slate-950/60 border border-slate-800/80 px-3 py-1 rounded-lg">
-                                                 <span className="text-[10px] text-slate-450 font-extrabold uppercase tracking-wider">Cap:</span>
+                                                 <span className="label-caps text-slate-400">Cap:</span>
                                                  <button 
                                                      type="button"
                                                      onClick={() => setXAxisMax(xAxisMax === Infinity ? Math.round(dataMax * 0.8) : Infinity)}
                                                      className={cn(
-                                                         'px-2 py-0.5 text-[9.5px] font-extrabold uppercase tracking-wider rounded transition-all cursor-pointer',
+                                                         'label-caps px-2 py-0.5 rounded transition-all cursor-pointer',
                                                          xAxisMax === Infinity 
-                                                             ? 'bg-cyan-600 text-white shadow' 
-                                                             : 'bg-slate-800 text-slate-400 hover:text-white'
+                                                             ? 'bg-accent-400 text-white shadow' 
+                                                             : 'bg-slate-800 text-slate-400 hover:text-slate-100'
                                                      )}
                                                  >
                                                      Auto
@@ -1160,8 +1170,8 @@ export const ThroughputCostChart = (props) => {
                                                          setXAxisMax(val);
                                                      }} 
                                                      className={cn(
-                                                         "w-24 h-1 rounded-lg appearance-none cursor-pointer accent-cyan-400",
-                                                         xAxisMax === Infinity ? "bg-slate-850 opacity-40" : "bg-slate-800"
+                                                         "w-24 h-1 rounded-lg appearance-none cursor-pointer accent-accent-700",
+                                                         xAxisMax === Infinity ? "bg-slate-800 opacity-40" : "bg-slate-800"
                                                      )} 
                                                  />
                                                  <input 
@@ -1170,15 +1180,15 @@ export const ThroughputCostChart = (props) => {
                                                      placeholder={xAxisMax === Infinity ? 'Auto' : dataMax.toFixed(0)} 
                                                      onChange={(e) => {
                                                          const val = parseFloat(e.target.value);
-                                                         if (!val || isNaN(val)) setXAxisMax(Infinity);
+                                                         if (e.target.value === '' || isNaN(val)) setXAxisMax(Infinity);
                                                          else setXAxisMax(val);
                                                      }} 
                                                      className={cn(
-                                                         "w-14 bg-transparent text-[10px] focus:outline-none focus:ring-1 focus:ring-cyan-500/50 rounded px-1 text-right font-mono font-extrabold transition-all",
+                                                         "w-14 bg-transparent text-tiny focus:outline-none focus:ring-1 focus:ring-accent-600/50 rounded px-1 text-right font-mono font-extrabold transition-all",
                                                          xAxisMax === Infinity ? "text-slate-500" : "text-slate-200"
                                                      )} 
                                                  />
-                                                 <span className="text-[9px] text-slate-500 font-mono font-bold">ms</span>
+                                                 <span className="text-tiny text-slate-500 font-mono font-bold">ms</span>
                                              </div>
                                          </div>
                                      </div>
@@ -1190,7 +1200,7 @@ export const ThroughputCostChart = (props) => {
                                 {zoomDomain && (
                                     <button 
                                         onClick={() => setZoomDomain(null)}
-                                        className="absolute top-4 right-4 z-10 bg-slate-800/85 hover:bg-slate-700 text-slate-350 hover:text-white text-[10px] font-extrabold uppercase tracking-wider px-2 py-1 rounded-md border border-slate-800 hover:border-slate-700 shadow-lg flex items-center gap-1 cursor-pointer transition-all"
+                                        className="label-caps absolute top-4 right-4 z-10 bg-slate-800/85 hover:bg-slate-700 text-slate-300 hover:text-white px-2 py-1 rounded-md border border-slate-700 shadow-lg flex items-center gap-1 cursor-pointer transition-all"
                                     >
                                         <RotateCcw size={10} /> Reset Zoom
                                     </button>
@@ -1223,7 +1233,7 @@ export const ThroughputCostChart = (props) => {
                                                         <ChartXAxis
                                                             type="number"
                                                             label={xLabel}
-                                                            domain={xAxisMax !== Infinity ? [0, xAxisMax] : [0, 'auto']}
+                                                            domain={isLogScaleX ? [Math.max(0.01, autoX?.[0] || 0.01), xAxisMax !== Infinity ? xAxisMax : 'auto'] : (xAxisMax !== Infinity ? [0, xAxisMax] : [0, 'auto'])}
                                                             scale={isLogScaleX ? 'log' : 'auto'}
                                                             allowDataOverflow={true}
                                                             tickFormatter={(val) => {
@@ -1448,18 +1458,18 @@ export const ThroughputCostChart = (props) => {
                                 {/* Hardware / Color Legend */}
                                 <div className="mt-1 border-t border-slate-800 pt-3 px-6 pb-4">
                                     <div className="flex items-center justify-between mb-2">
-                                        <h4 className="text-[10px] font-bold text-slate-500 uppercase tracking-widest font-mono">
+                                        <h4 className="label-caps text-slate-500 font-mono">
                                             {chartColorMode === 'hardware' ? 'Hardware / Machine Types' : 
                                              chartColorMode === 'model' ? 'Models' : 'Node Configurations'}
                                         </h4>
                                         
                                         {/* Color Mode Selector */}
                                         <div className="flex items-center gap-2">
-                                            <span className="text-[10px] text-slate-500 font-medium">Color By:</span>
+                                            <span className="text-tiny text-slate-500 font-medium">Color By:</span>
                                             <select 
                                                 value={chartColorMode}
                                                 onChange={(e) => setChartColorMode(e.target.value)}
-                                                className="bg-slate-850 border border-slate-800 rounded text-[10px] px-2 py-1 text-slate-200 outline-none focus:border-cyan-500"
+                                                className="bg-slate-900 border border-slate-800 rounded text-tiny px-2 py-1 text-slate-200 outline-none focus:border-accent-600"
                                             >
                                                 <option value="hardware">Hardware</option>
                                                 <option value="node_config">Node Config</option>
@@ -1470,17 +1480,19 @@ export const ThroughputCostChart = (props) => {
                                     
                                     <div className="flex flex-wrap gap-x-8 gap-y-3">
                                         {sortedGroupKeys.map((key, groupIndex) => {
-                                            const palette = categoricalPalettes[groupIndex % categoricalPalettes.length];
-                                            const label = groupLabels[key] || key;
+                                            const palette = (chartColorMode === 'hardware' && colorPalettes[key])
+                                                ? colorPalettes[key]
+                                                : categoricalPalette(groupIndex);
+                                            let label = groupLabels[key] || key;
 
                                             return (
                                                 <div key={key} className="flex flex-col gap-1">
                                                     <div className="flex rounded overflow-hidden shadow-sm">
-                                                        {palette.map(c => (
-                                                            <div key={c} className="w-4 h-3" style={{ backgroundColor: c }} />
+                                                        {palette.map((c, slot) => (
+                                                            <div key={slot} className="w-4 h-3" style={{ backgroundColor: c, opacity: SHADE_OPACITY[slot] }} />
                                                         ))}
                                                     </div>
-                                                    <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-tight max-w-[200px] truncate" title={label}>{label}</span>
+                                                    <span className="text-tiny font-semibold text-slate-400 uppercase tracking-tight max-w-[200px] truncate" title={label}>{label}</span>
                                                 </div>
                                             );
                                         })}
@@ -1489,30 +1501,33 @@ export const ThroughputCostChart = (props) => {
                             </div>
                         </div>
                     </div>
+                    </div>
                 );
             }
 
             return (
+                <div className="grid grid-cols-1 gap-4 mb-4">
                 <ChartContainer title={config.title}>
                   {/* Y-Axis Controls - Connected Sticky within Card */}
-                  <div className="sticky top-[60px] z-30 bg-white/95 dark:bg-slate-800/95 backdrop-blur-sm border-b border-slate-200 dark:border-slate-700/50 pb-2 mb-2 -mx-2 px-2 flex items-center justify-between gap-4 flex-wrap">
-                       <div className="flex-1 flex items-center gap-4 bg-slate-50 dark:bg-slate-800/50 p-2 rounded-lg border border-slate-200 dark:border-slate-700/50">
+                  <div className="sticky top-[60px] z-30 bg-white/95 backdrop-blur-sm border-b border-zinc-200 pb-2 mb-2 -mx-2 px-2 flex items-center justify-between gap-4 flex-wrap">
+                       <div className="flex-1 flex items-center gap-4 bg-zinc-50 p-2 rounded-lg border border-zinc-200 flex-wrap">
                           {/* Y-Axis Group */}
-                          <div className="flex items-center gap-2">
-                              <span className="text-[10px] text-slate-700 dark:text-slate-500 font-bold uppercase tracking-wider">Y-Axis</span>
-                              <div className="h-4 w-px bg-slate-300 dark:bg-slate-700"/>
-                              <button onClick={() => setTputType('output')} className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', tputType === 'output' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700/50')}>Output</button>
-                              <button onClick={() => metricAvailability?.input !== false && setTputType('input')} disabled={metricAvailability?.input === false} className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', metricAvailability?.input === false ? 'text-slate-600 cursor-not-allowed opacity-50' : tputType === 'input' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700/50')} title={metricAvailability?.input !== false ? "Input Tokens per Second" : "Available only when input token stats are reported"}>Input</button>
-                              <button onClick={() => metricAvailability?.total !== false && setTputType('total')} disabled={metricAvailability?.total === false} className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', metricAvailability?.total === false ? 'text-slate-600 cursor-not-allowed opacity-50' : tputType === 'total' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700/50')} title={metricAvailability?.total !== false ? "Total Tokens per Second" : "Available only when total token stats are reported"}>Total</button>
-                              <button onClick={() => metricAvailability?.qps !== false && setTputType('qps')} disabled={metricAvailability?.qps === false} className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', metricAvailability?.qps === false ? 'text-slate-600 cursor-not-allowed opacity-50' : tputType === 'qps' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700/50')} title={metricAvailability?.qps !== false ? "Queries Per Second (QPS)" : "Available only when QPS is reported"}>QPS</button>
-                              <button onClick={() => metricAvailability?.cost !== false && setTputType('cost')} disabled={metricAvailability?.cost === false} className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', metricAvailability?.cost === false ? 'text-slate-600 cursor-not-allowed opacity-50' : tputType === 'cost' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700/50')} title={metricAvailability?.cost !== false ? "Cost per 1M Tokens" : "Available only when cost data is reported"}>Cost</button>
-                              <button onClick={() => { if (chartMode === 'stage') setChartMode('tpot'); setTputType('stage'); }} className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', tputType === 'stage' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700/50')}>Stage</button>
+                          <div className="flex items-center gap-2 flex-wrap">
+                              <span className="label-caps text-zinc-600">Y-Axis</span>
+                              <div className="h-4 w-px bg-zinc-300"/>
+                              <button onClick={() => setTputType('output')} className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', tputType === 'output' ? 'bg-emerald-600 text-white shadow-sm' : 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200/70')}>Output</button>
+                              <button onClick={() => metricAvailability?.input !== false && setTputType('input')} disabled={metricAvailability?.input === false} className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', metricAvailability?.input === false ? 'text-zinc-400 cursor-not-allowed opacity-50' : tputType === 'input' ? 'bg-emerald-600 text-white shadow-sm' : 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200/70')} title={metricAvailability?.input !== false ? "Input Tokens per Second" : "Available only when input token stats are reported"}>Input</button>
+                              <button onClick={() => metricAvailability?.total !== false && setTputType('total')} disabled={metricAvailability?.total === false} className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', metricAvailability?.total === false ? 'text-zinc-400 cursor-not-allowed opacity-50' : tputType === 'total' ? 'bg-emerald-600 text-white shadow-sm' : 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200/70')} title={metricAvailability?.total !== false ? "Total Tokens per Second" : "Available only when total token stats are reported"}>Total</button>
+                              <button onClick={() => metricAvailability?.qps !== false && setTputType('qps')} disabled={metricAvailability?.qps === false} className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', metricAvailability?.qps === false ? 'text-zinc-400 cursor-not-allowed opacity-50' : tputType === 'qps' ? 'bg-emerald-600 text-white shadow-sm' : 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200/70')} title={metricAvailability?.qps !== false ? "Queries Per Second (QPS)" : "Available only when QPS is reported"}>QPS</button>
+                              <button onClick={() => metricAvailability?.cost !== false && setTputType('cost')} disabled={metricAvailability?.cost === false} className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', metricAvailability?.cost === false ? 'text-zinc-400 cursor-not-allowed opacity-50' : tputType === 'cost' ? 'bg-emerald-600 text-white shadow-sm' : 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200/70')} title={metricAvailability?.cost !== false ? "Cost per 1M Tokens" : "Available only when cost data is reported"}>Cost</button>
+                              <button onClick={() => { if (chartMode === 'stage') setChartMode('tpot'); setTputType('stage'); }} className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', tputType === 'stage' ? 'bg-emerald-600 text-white shadow-sm' : 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200/70')}>Stage</button>
                           </div>
                       
-                      <div className="h-4 w-px bg-slate-300 dark:bg-slate-700"/>
+                      <div className="h-4 w-px bg-zinc-300"/>
                       
                       {tputType === 'cost' && (
                           <Select
+                                surface="light"
                                 value={costMode}
                                 onChange={(e) => setCostMode(e.target.value)}
                                 className="w-auto text-xs px-2 py-1"
@@ -1525,37 +1540,37 @@ export const ThroughputCostChart = (props) => {
                       )}
 
                       {isTputApplicable && (
-                          <button onClick={() => canTogglePerChip && setShowPerChip(!showPerChip)} disabled={!canTogglePerChip} className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', !canTogglePerChip ? 'text-slate-600 cursor-not-allowed opacity-50' : showPerChip ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700/50')} title={canTogglePerChip ? "Normalize metric per chip" : "Available only when all selected benchmarks have known chip counts"}>Per Chip</button>
+                          <button onClick={() => canTogglePerChip && setShowPerChip(!showPerChip)} disabled={!canTogglePerChip} className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', !canTogglePerChip ? 'text-zinc-400 cursor-not-allowed opacity-50' : showPerChip ? 'bg-blue-600 text-white shadow-sm' : 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200/70')} title={canTogglePerChip ? "Normalize metric per chip" : "Available only when all selected benchmarks have known chip counts"}>Per Chip</button>
                       )}
                       
-                      <div className="h-4 w-px bg-slate-300 dark:bg-slate-700"/>
+                      <div className="h-4 w-px bg-zinc-300"/>
                       
                       <button
                           onClick={() => setShowLabels(!showLabels)}
-                          className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', showLabels ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700/50')}
+                          className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', showLabels ? 'bg-indigo-600 text-white shadow-sm' : 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200/70')}
                       >
                           Labels
                       </button>
 
                       <button
                           onClick={() => setShowDataLabels(!showDataLabels)}
-                          className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', showDataLabels ? 'bg-pink-600 text-white shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700/50')}
+                          className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', showDataLabels ? 'bg-pink-600 text-white shadow-sm' : 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200/70')}
                           title="Show TP data points"
                       >
                           Points
                       </button>
 
-                      <div className="h-4 w-px bg-slate-300 dark:bg-slate-700"/>
+                      <div className="h-4 w-px bg-zinc-300"/>
 
                       <button
                           onClick={() => setShowPareto(!showPareto)}
-                          className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', showPareto ? 'bg-amber-500 text-white shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700/50')}
+                          className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', showPareto ? 'bg-amber-500 text-white shadow-sm' : 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200/70')}
                           title={`Pareto Frontier \n\nImplementation Model:\nCalculates the Pareto Efficiency Frontier by identifying the set of non-dominated configurations (e.g. highest throughput for a given latency) and connecting them linearly.`}
                       >
                           Pareto
                       </button>
 
-                      <div className="h-4 w-px bg-slate-300 dark:bg-slate-700"/>
+                      <div className="h-4 w-px bg-zinc-300"/>
 
                       <LineConnectPopover lineConnectMode={lineConnectMode} setLineConnectMode={setLineConnectMode} size="normal" />
                     </div>
@@ -1597,7 +1612,7 @@ export const ThroughputCostChart = (props) => {
                                         <ChartXAxis
                                             type="number"
                                             label={config.xLabel}
-                                            domain={xAxisMax !== Infinity ? [0, xAxisMax] : [0, 'auto']}
+                                            domain={isLogScaleX ? [Math.max(0.01, autoX?.[0] || 0.01), xAxisMax !== Infinity ? xAxisMax : 'auto'] : (xAxisMax !== Infinity ? [0, xAxisMax] : [0, 'auto'])}
                                             scale={isLogScaleX ? 'log' : 'auto'}
                                             allowDataOverflow={true}
                                             tickFormatter={(val) => {
@@ -1663,6 +1678,7 @@ export const ThroughputCostChart = (props) => {
                                             dataKey={benchmarkKey}
                                             name={isBaseline ? `★ ${displayName} (baseline)` : displayName}
                                             fill={color}
+                                            fillOpacity={benchmarkShadeMap.get(benchmarkKey) ?? 1}
                                             stroke={isBaseline ? '#0f172a' : color}
                                             strokeWidth={isBaseline ? 1.5 : 0}
                                             strokeDasharray={isBaseline ? "3 3" : undefined}
@@ -1756,6 +1772,7 @@ export const ThroughputCostChart = (props) => {
                                   const color = benchmarkColorMap.get(benchmarkKey) || modelColorMap.get(model);
                                   if (!color) return null;
 
+                                  const shadeOpacity = benchmarkShadeMap.get(benchmarkKey) ?? 1;
                                   const lineData = visibleDataPoints
                                       .filter(d => d.benchmarkKey === benchmarkKey)
                                       .sort((a, b) => {
@@ -1810,6 +1827,7 @@ export const ThroughputCostChart = (props) => {
                                     dataKey="vy"
                                     name={isBaseline ? `★ ${displayName} (baseline)` : displayName}
                                     stroke={color}
+                                    strokeOpacity={shadeOpacity}
                                     strokeDasharray="0"
                                     strokeWidth={isBaseline ? 3.5 : 2}
                                     dot={(props) => renderCustomDot(props, benchmarkKey, color, config.xLabel, config.yLabel, 'main', isBaseline)}
@@ -1826,7 +1844,7 @@ export const ThroughputCostChart = (props) => {
                                        type="linear"
                                        dataKey="vy"
                                        name="Pareto Frontier"
-                                       stroke="#f59e0b" // Amber-500
+                                       stroke={CHART_STATUS.warning}
                                        strokeWidth={3}
                                        strokeDasharray="5 5"
                                        dot={false}
@@ -1843,18 +1861,19 @@ export const ThroughputCostChart = (props) => {
                    {/* Hardware / Color Legend */}
                    <div className="mt-1 border-t border-slate-700/50 pt-1 px-2">
                        <div className="flex items-center justify-between mb-2">
-                           <h4 className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">
+                           <h4 className="label-caps text-zinc-600">
                                {chartColorMode === 'hardware' ? 'Hardware / Machine Types' : 
                                 chartColorMode === 'model' ? 'Models' : 'Node Configurations'}
                            </h4>
                            
                            {/* Color Mode Selector */}
                            <div className="flex items-center gap-2">
-                               <span className="text-[10px] text-slate-500 font-medium">Color By:</span>
+                               <span className="text-tiny text-zinc-600 font-medium">Color By:</span>
                                <Select
+                                   surface="light"
                                    value={chartColorMode}
                                    onChange={(e) => setChartColorMode(e.target.value)}
-                                   className="w-auto text-[10px] px-1 py-0.5 rounded"
+                                   className="w-auto text-tiny px-1 py-0.5 rounded"
                                >
                                    <option value="hardware">Hardware</option>
                                    <option value="node_config">Node Config</option>
@@ -1871,7 +1890,9 @@ export const ThroughputCostChart = (props) => {
                                // Let's show the palette strips like before.
                                
                                const groupIndex = sortedGroupKeys.indexOf(key);
-                               const palette = categoricalPalettes[groupIndex % categoricalPalettes.length];
+                               const palette = (chartColorMode === 'hardware' && colorPalettes[key])
+                                   ? colorPalettes[key]
+                                   : categoricalPalette(groupIndex);
                                
                                // Label resolution
                                let label = groupLabels[key] || key;
@@ -1880,11 +1901,11 @@ export const ThroughputCostChart = (props) => {
                                return (
                                    <div key={key} className="flex flex-col gap-1">
                                        <div className="flex rounded overflow-hidden shadow-sm">
-                                           {palette.map(c => (
-                                               <div key={c} className="w-4 h-3" style={{ backgroundColor: c }} />
+                                           {palette.map((c, slot) => (
+                                               <div key={slot} className="w-4 h-3" style={{ backgroundColor: c, opacity: SHADE_OPACITY[slot] }} />
                                            ))}
                                        </div>
-                                       <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-tight max-w-[200px] truncate" title={label}>{label}</span>
+                                       <span className="text-tiny font-semibold text-zinc-700 uppercase tracking-tight max-w-[200px] truncate" title={label}>{label}</span>
                                    </div>
                                );
                            })}
@@ -1892,39 +1913,39 @@ export const ThroughputCostChart = (props) => {
                   </div>
 
                   {/* X-Axis Controls & Zoom */}
-                  <div className="mt-1 border-t border-slate-200 dark:border-slate-700/50 pt-1 px-2 flex items-center justify-between gap-4 flex-wrap">
-                       <div className="flex-1 flex items-center gap-4 bg-slate-50 dark:bg-slate-800/50 p-2 rounded-lg border border-slate-200 dark:border-slate-700/50">
+                  <div className="mt-1 border-t border-zinc-200 pt-1 px-2 flex items-center justify-between gap-4 flex-wrap">
+                       <div className="flex-1 flex items-center gap-4 bg-zinc-50 p-2 rounded-lg border border-zinc-200 flex-wrap">
                            {/* X-Axis Controls */}
-                           <div className="flex items-center gap-2">
-                               <span className="text-[10px] text-slate-700 dark:text-slate-500 font-bold uppercase tracking-wider">X-Axis</span>
-                               <div className="h-4 w-px bg-slate-300 dark:bg-slate-700"/>
-                               <button onClick={() => setChartMode('tpot')} className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', chartMode === 'tpot' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700/50')}>TPOT</button>
+                           <div className="flex items-center gap-2 flex-wrap">
+                               <span className="label-caps text-zinc-600">X-Axis</span>
+                               <div className="h-4 w-px bg-zinc-300"/>
+                               <button onClick={() => setChartMode('tpot')} className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', chartMode === 'tpot' ? 'bg-blue-600 text-white shadow-sm' : 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200/70')}>TPOT</button>
                                <button
                                    onClick={() => metricAvailability.ntpot && setChartMode('ntpot')}
                                    disabled={!metricAvailability.ntpot}
-                                   className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', !metricAvailability.ntpot ? 'text-slate-600 cursor-not-allowed opacity-50' : chartMode === 'ntpot' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700/50')}
+                                   className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', !metricAvailability.ntpot ? 'text-zinc-400 cursor-not-allowed opacity-50' : chartMode === 'ntpot' ? 'bg-blue-600 text-white shadow-sm' : 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200/70')}
                                    title={metricAvailability.ntpot ? "Normalized Time Per Output Token" : "Available only when NTPOT data is reported"}
                                 >NTPOT</button>
                                <button
                                    onClick={() => metricAvailability.ttft && setChartMode('ttft')}
                                    disabled={!metricAvailability.ttft}
-                                   className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', !metricAvailability.ttft ? 'text-slate-600 cursor-not-allowed opacity-50' : chartMode === 'ttft' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700/50')}
+                                   className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', !metricAvailability.ttft ? 'text-zinc-400 cursor-not-allowed opacity-50' : chartMode === 'ttft' ? 'bg-blue-600 text-white shadow-sm' : 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200/70')}
                                    title={metricAvailability.ttft ? "Time To First Token" : "Available only when TTFT data is reported"}
                                 >TTFT</button>
                                <button
                                    onClick={() => metricAvailability.itl && setChartMode('itl')}
                                    disabled={!metricAvailability.itl}
-                                   className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', !metricAvailability.itl ? 'text-slate-600 cursor-not-allowed opacity-50' : chartMode === 'itl' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700/50')}
+                                   className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', !metricAvailability.itl ? 'text-zinc-400 cursor-not-allowed opacity-50' : chartMode === 'itl' ? 'bg-blue-600 text-white shadow-sm' : 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200/70')}
                                    title={metricAvailability.itl ? "Inter Token Latency" : "Available only when ITL data is reported"}
                                 >ITL</button>
                                <button
                                    onClick={() => metricAvailability.tokens_per_sec && setChartMode('tokens_per_sec')}
                                    disabled={!metricAvailability.tokens_per_sec}
-                                   className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', !metricAvailability.tokens_per_sec ? 'text-slate-600 cursor-not-allowed opacity-50' : chartMode === 'tokens_per_sec' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700/50')}
+                                   className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', !metricAvailability.tokens_per_sec ? 'text-zinc-400 cursor-not-allowed opacity-50' : chartMode === 'tokens_per_sec' ? 'bg-blue-600 text-white shadow-sm' : 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200/70')}
                                    title={metricAvailability.tokens_per_sec ? "Tokens Per Second (Reciprocal of ITL)" : "Available only when Tokens/Sec data is derived/reported"}
                                 >Tokens/Sec</button>
-                               <button onClick={() => { setChartMode('lat'); setLatType('e2e'); }} className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', chartMode === 'lat' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700/50')}>E2E Latency</button>
-                               <button onClick={() => { if (tputType === 'stage') setTputType('output'); setChartMode('stage'); }} className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', chartMode === 'stage' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700/50')}>Stage</button>
+                               <button onClick={() => { setChartMode('lat'); setLatType('e2e'); }} className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', chartMode === 'lat' ? 'bg-blue-600 text-white shadow-sm' : 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200/70')}>E2E Latency</button>
+                               <button onClick={() => { if (tputType === 'stage') setTputType('output'); setChartMode('stage'); }} className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', chartMode === 'stage' ? 'bg-blue-600 text-white shadow-sm' : 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200/70')}>Stage</button>
                            </div>
                            
                            {/* Max Slider */}
@@ -1940,16 +1961,20 @@ export const ThroughputCostChart = (props) => {
                                  const getVal = (obj, key) => {
                                      return key.split('.').reduce((o, i) => o?.[i], obj);
                                  };
-                                const validData = filteredBySource.filter(d => selectedModels.has(d.model));
-                                const dataMax = validData.length > 0 ? Math.max(...validData.map(d => Number(getVal(d, xKey)) || 0)) : (Math.max(...filteredBySource.map(d => Number(getVal(d, xKey)) || 0)) || 100);
+                                const sliderData = (filteredData && filteredData.length > 0)
+                                    ? filteredData
+                                    : filteredBySource.filter(d => selectedModels.has(d.model || d.model_name));
+                                const dataMax = sliderData.length > 0
+                                    ? Math.max(...sliderData.map(d => Number(getVal(d, xKey)) || 0))
+                                    : (Math.max(...filteredBySource.map(d => Number(getVal(d, xKey)) || 0)) || 100);
                                 const step = Math.max(0.01, dataMax / 100);
                                 const currentMax = xAxisMax === Infinity ? dataMax : xAxisMax;
                                 return (
-                                    <div className="flex-1 flex items-center gap-2 border-l border-slate-300 dark:border-slate-700 pl-4">
-                                        <span className="text-[10px] text-slate-500 dark:text-slate-400">Max:</span>
-                                        <input type="range" min={0} max={dataMax} step={step} value={currentMax} onChange={(e) => { const val = parseFloat(e.target.value); if (val >= dataMax * 0.99) setXAxisMax(Infinity); else setXAxisMax(val); }} className="w-full h-1 bg-slate-300 dark:bg-slate-600 rounded-lg appearance-none cursor-pointer accent-blue-500" />
-                                        <Input type="number" value={xAxisMax === Infinity ? '' : xAxisMax} placeholder={dataMax.toFixed(chartMode === 'tpot' ? 2 : 0)} onChange={(e) => { const val = parseFloat(e.target.value); if (!val || isNaN(val)) setXAxisMax(Infinity); else setXAxisMax(val); }} className="w-16 rounded text-xs px-1 py-0.5 placeholder:text-slate-500 dark:placeholder:text-slate-600 text-right" />
-                                        <span className="text-[10px] text-slate-500 w-4">{chartMode === 'tpot' || chartMode === 'lat' ? 'ms' : ''}</span>
+                                    <div className="flex-1 flex items-center gap-2 border-l border-zinc-200 pl-4 min-w-[200px]">
+                                        <span className="text-tiny text-zinc-600">Max:</span>
+                                        <input type="range" min={0} max={dataMax} step={step} value={currentMax} onChange={(e) => { const val = parseFloat(e.target.value); if (val >= dataMax * 0.99) setXAxisMax(Infinity); else setXAxisMax(val); }} className="w-full h-1 bg-zinc-300 rounded-lg appearance-none cursor-pointer accent-blue-600" />
+                                        <Input surface="light" type="number" value={xAxisMax === Infinity ? '' : xAxisMax} placeholder={dataMax.toFixed(chartMode === 'tpot' ? 2 : 0)} onChange={(e) => { const val = parseFloat(e.target.value); if (e.target.value === '' || isNaN(val)) setXAxisMax(Infinity); else setXAxisMax(val); }} className="w-16 rounded text-xs px-1 py-0.5 text-right" />
+                                        <span className="text-tiny text-zinc-600 w-4">{['tpot', 'lat', 'ntpot', 'ttft', 'itl'].includes(chartMode) ? 'ms' : ''}</span>
                                     </div>
                                 );
                            })()}
@@ -1960,21 +1985,19 @@ export const ThroughputCostChart = (props) => {
                             {/* Log X Toggle */}
                             <button
                                 onClick={() => setIsLogScaleX(!isLogScaleX)}
-                                className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', isLogScaleX ? 'bg-purple-600 text-white shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700/50')}
+                                className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', isLogScaleX ? 'bg-purple-600 text-white shadow-sm' : 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200/70')}
                                 title="Toggle Logarithmic Scale for X-Axis"
                             >
                                 Log X
                             </button>
 
-                           <div className="h-4 w-px bg-slate-700"/>
-                           <button onClick={() => { const newValue = !isZoomEnabled; setIsZoomEnabled(newValue); if (!newValue) setZoomDomain(null); }} className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', isZoomEnabled ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700/50')} title="Enable mouse wheel zoom and drag pan">
+                           <div className="h-4 w-px bg-zinc-300"/>
+                           <button onClick={() => { const newValue = !isZoomEnabled; setIsZoomEnabled(newValue); if (!newValue) setZoomDomain(null); }} className={cn('px-3 py-1 text-xs font-medium rounded-md transition-all', isZoomEnabled ? 'bg-indigo-600 text-white shadow-sm' : 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200/70')} title="Enable mouse wheel zoom and drag pan">
                                {isZoomEnabled ? 'Zoom: ON' : 'Zoom: OFF'}
                            </button>
                        </div>
                   </div>
                 </ChartContainer>
+                </div>
             );
-        })()}
-      </div>
-    );
 };

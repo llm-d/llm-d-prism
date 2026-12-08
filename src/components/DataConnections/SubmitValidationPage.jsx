@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { X, UploadCloud, CheckCircle, AlertCircle, AlertOctagon, AlertTriangle, FileText, ChevronLeft, ChevronRight, ChevronDown, Trash2, Upload, ShieldAlert, Check, ArrowRight, ArrowLeft, GitCompare, Zap, Cpu, Pencil, Layers, Split, GripVertical, Sparkles, Info, RotateCcw, GitFork } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
 import { ComposedChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, Scatter } from 'recharts';
-import { validateBenchmark, validatePrismUploadStructure, coalesceValidationMessages } from '../../utils/benchmarkValidator';
+import { mergeValidationMessages, validateBenchmark, validatePrismUploadStructure, coalesceValidationMessages } from '../../utils/benchmarkValidator';
 import { parseReportV02, stageToEntry, isValidRunEid, groupStandaloneBRV02Stages, mergeStagedBundlesByRunEid, mutateRawReportMetadata, compareOriginalStageOrder, normalizeReportUnits, normalizeTags, normalizeReviewers } from '../../utils/benchmarkReportV02Parser';
 import { toOptimalDataUri, parseDataUri } from '../../utils/dataParser';
 import yaml from 'js-yaml';
@@ -10,7 +10,7 @@ import { isValidUuid } from '../../utils/shareLinkEncoder';
 
 import IntelligentRoutingChart from '../IntelligentRoutingChart';
 import { useGitHubAuth } from '../../hooks/useGitHubAuth';
-import { Badge, Button, Checkbox, Input, Label, Modal, Panel, Select, Spinner } from '../ui';
+import { Badge, Button, Checkbox, Input, Label, Modal, PageHeader, Panel, Select, Spinner } from '../ui';
 import { cn } from '../../utils/cn';
 import CoalesceConflictModal from './CoalesceConflictModal';
 import {
@@ -24,6 +24,15 @@ import {
     clearStagedUploadCache,
     formatStorageError
 } from '../../utils/stagedBundlesStore';
+import { readInstanceMode } from '../../config/site.js';
+import { REPORT_FORMAT_URL, submitFor } from '../layout/navigation.js';
+
+// The "Cloud bucket" source stays hidden until it really reads a bucket.
+// handleCloudScan doesn't scan anything yet: it stages a fixed sample run
+// (Llama-3-8B on H100 ×8), which could then be submitted for review as if it
+// had been measured. Turn this on once the scan lists the bucket's report
+// files (GCS / S3) and validates them like a file upload (processFiles).
+const CLOUD_SCAN_READY = false;
 
 const checkStageMetrics = (entry, format) => {
     let parsedStage = null;
@@ -240,11 +249,22 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
     );
     const [isHydratingStaged, setIsHydratingStaged] = useState(() => startupState.needsAsyncHydration);
     const [tagDrafts, setTagDrafts] = useState({});
+    // Files from the last upload that weren't loaded, each with the reason:
+    // [{ name, reason }]. Listed under the steps until the next upload.
+    const [droppedFiles, setDroppedFiles] = useState([]);
     const [manifestUrlInputs, setManifestUrlInputs] = useState({});
     const [evidenceUrlInputs, setEvidenceUrlInputs] = useState({});
     const [isDragging, setIsDragging] = useState(false);
-    const [uploadIntent, setUploadIntent] = useState(() => startupState.uploadIntent); // 'stage-locally' or 'submit-review'
+    // Internal Prism never takes runs for community review: uploads are staged
+    // here, curated into a result, then marked official (or requested) in the
+    // Results store. So there's no Attribution & DCO step, whatever the link
+    // or a saved intent says. (The server's submit route doesn't need a DCO.)
+    const internal = readInstanceMode() === 'internal';
+    const [requestedIntent, setUploadIntent] = useState(() => startupState.uploadIntent); // 'stage-locally' or 'submit-review'
+    const uploadIntent = internal ? 'stage-locally' : requestedIntent;
     const [ingestionSource, setIngestionSource] = useState(() => startupState.ingestionSource); // 'local' or 'cloud'
+    // Files only until the bucket scan is real (CLOUD_SCAN_READY above).
+    const activeSource = CLOUD_SCAN_READY ? ingestionSource : 'local';
     const [cloudPath, setCloudPath] = useState('');
     const [cloudProvider, setCloudProvider] = useState('gcs'); // 'gcs' or 's3'
 
@@ -252,7 +272,9 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
 
     // Wizard navigation & Attribution states
     const { isAuthenticated, isConfigured, isPlaygroundMode, user, login, logout, accessToken } = useGitHubAuth();
-    const [wizardStep, setWizardStep] = useState(() => startupState.wizardStep);
+    const [requestedStep, setWizardStep] = useState(() => startupState.wizardStep);
+    // Internal Prism's wizard has two steps; a sign-in resume can't land it on the DCO step.
+    const wizardStep = internal ? Math.min(requestedStep, 2) : requestedStep;
     const [customAuthorName, setCustomAuthorName] = useState('');
     const [dcoSigned, setDcoSigned] = useState(false);
     const [selectedReviewers, setSelectedReviewers] = useState(() =>
@@ -1514,7 +1536,7 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
         });
 
         if (addToast) {
-            addToast(`Successfully scanned and staged 1 run bundle from ${cloudPath}.`, 'success');
+            addToast(`Added a sample run for ${cloudPath}. Scanning buckets isn’t connected yet.`, 'info');
         }
     };
 
@@ -1531,6 +1553,9 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
 
     const processFiles = async (files) => {
         let uploadedCount = 0;
+        // Every file this upload couldn't use, with the reason, so nothing is
+        // dropped without a word (RSP-3).
+        const dropped = [];
 
         const groups = {};
         const standaloneFiles = [];
@@ -1571,6 +1596,7 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                 content = await file.text();
             } catch (e) {
                 console.warn(`Failed to read file ${filename}:`, e);
+                dropped.push({ name: filename, reason: 'The file couldn’t be read' });
                 continue;
             }
 
@@ -1580,6 +1606,7 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                     standaloneMetadata.push({ file, content, parsed });
                 } catch (e) {
                     console.warn("Failed to parse run_metadata.yaml:", e);
+                    dropped.push({ name: filename, reason: 'Invalid YAML/JSON format' });
                 }
             } else if (/config\.ya?ml$/i.test(filename)) {
                 try {
@@ -1587,6 +1614,7 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                     standaloneConfigs.push({ file, content, parsed });
                 } catch (e) {
                     console.warn("Failed to parse config.yaml:", e);
+                    dropped.push({ name: filename, reason: 'Invalid YAML/JSON format' });
                 }
             } else if (/summary_lifecycle_metrics\.json$/i.test(filename)) {
                 try {
@@ -1594,6 +1622,7 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                     standaloneSummaries.push({ file, content, parsed });
                 } catch (e) {
                     console.warn("Failed to parse summary_lifecycle_metrics.json:", e);
+                    dropped.push({ name: filename, reason: 'Invalid YAML/JSON format' });
                 }
             } else if (/prometheus_metrics\.json$/i.test(filename)) {
                 standaloneEvidence.push({ file, content });
@@ -1601,7 +1630,12 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                 const validation = validateBenchmark(content, filename);
                 if (validation.format) {
                     standaloneReportFiles.push({ file, content, validation });
+                } else {
+                    // "Invalid YAML/JSON format", "Empty document" or "Unrecognized benchmark format".
+                    dropped.push({ name: filename, reason: validation.errors[0] || 'Unrecognized benchmark format' });
                 }
+            } else {
+                dropped.push({ name: filename, reason: 'Not a .yaml or .json file' });
             }
         }
 
@@ -1689,6 +1723,7 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                 }
 
                 if (stageFiles.length === 0 && !runMetadataFile && !configFile) {
+                    dropped.push({ name: `${group.dirKey}/`, reason: 'No .yaml or .json report files in this folder' });
                     continue;
                 }
 
@@ -2082,8 +2117,10 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
             const bundleValidation = {
                 format: isFormatValid ? 'brv02' : false,
                 hasHardware,
-                errors: bundleErrors,
-                warnings: bundleWarnings,
+                // The per-file check and the run check both report a stage with
+                // zero metrics, in different words: keep one message per problem.
+                errors: mergeValidationMessages(bundleErrors),
+                warnings: mergeValidationMessages(bundleWarnings),
                 fieldErrors: uploadValidation.fieldErrors,
                 entries
             };
@@ -2113,9 +2150,15 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
         if (newStagedBundles.length > 0) {
             setStagedFiles(prev => mergeStagedBundlesByRunEid(prev, newStagedBundles));
         }
+        // The list under the steps says which files were skipped and why.
+        setDroppedFiles(dropped);
 
         if (addToast) {
-            addToast(`${uploadedCount} stage report file${uploadedCount === 1 ? ' is' : 's are'} loaded across ${newStagedBundles.length} run directory bundle${newStagedBundles.length === 1 ? '' : 's'}.`, 'info');
+            const runs = newStagedBundles.length;
+            const loaded = `Loaded ${uploadedCount} stage report${uploadedCount === 1 ? '' : 's'} into ${runs} run${runs === 1 ? '' : 's'}.`;
+            const skipped = dropped.length ? `${dropped.length} file${dropped.length === 1 ? ' wasn’t' : 's weren’t'} loaded: see why under the steps.` : '';
+            if (!uploadedCount && !runs && dropped.length) addToast(`No benchmark reports found. ${skipped}`, 'error');
+            else addToast([loaded, skipped].filter(Boolean).join(' '), 'info');
         }
     };
 
@@ -2364,7 +2407,9 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
             });
 
             if (addToast) {
-                addToast(`Successfully staged ${validBundles.length} runs locally.`, "success");
+                const n = validBundles.length;
+                // Same words on both instances: the runs are saved here, in My work.
+                addToast(`Saved ${n} run${n === 1 ? '' : 's'} in this browser. ${n === 1 ? 'It’s' : 'They’re'} in My work, ready to curate.`, 'success');
             }
 
             resetWizard();
@@ -2499,10 +2544,12 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
             }
 
             if (addToast) {
+                const n = validBundles.length;
+                const runsWord = `${n} run${n === 1 ? '' : 's'}`;
                 addToast(
                     targetState === 'unlisted'
-                        ? "Benchmark saved as unlisted!"
-                        : "Benchmark submissions submitted successfully for review!",
+                        ? `Saved ${runsWord} as unlisted.`
+                        : `Submitted ${runsWord} for review. ${n === 1 ? 'It’s' : 'They’re'} Published once a reviewer approves.`,
                     "success"
                 );
             }
@@ -2534,7 +2581,7 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
 
         } catch (e) {
             console.error("Failed to submit benchmarks:", e);
-            if (addToast) addToast(`Failed to submit benchmarks: ${e.message}`, "error");
+            if (addToast) addToast(`Couldn’t submit the runs: ${e.message}`, "error");
         } finally {
             setIsSubmitting(false);
         }
@@ -2542,6 +2589,7 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
 
     const resetWizard = () => {
         setStagedFiles([]);
+        setDroppedFiles([]);
         setWizardStep(1);
         setCustomAuthorName('');
         setDcoSigned(false);
@@ -2594,11 +2642,11 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
             <div className="flex-1 flex flex-col p-6 overflow-y-auto space-y-6 bg-transparent">
                 <div className="max-w-3xl mx-auto w-full space-y-6 text-slate-200">
                     <div>
-                        <h3 className="text-base font-extrabold text-slate-100 flex items-center gap-2 select-none">
-                            {isPlaygroundMode ? 'Contributor Attribution' : 'Contributor Attribution & DCO'}
-                        </h3>
+                        <h2 className="text-base font-extrabold text-slate-100 flex items-center gap-2 select-none">
+                            {isPlaygroundMode ? 'Contributor Attribution' : 'Attribution & DCO'}
+                        </h2>
                         <p className="text-xs text-slate-500 mt-1 select-none">
-                            {isPlaygroundMode ? 'Specify author identity for this submission.' : 'Accept the Developer Certificate of Origin (DCO) and verify your identity.'}
+                            {isPlaygroundMode ? 'Specify author identity for this submission.' : 'Sign in with GitHub and sign off on the Developer Certificate of Origin (DCO). Reviewers see who submitted each run.'}
                         </p>
                     </div>
 
@@ -2629,25 +2677,34 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                     ) : !isAuthenticated ? (
                         <div className="border border-slate-900 bg-slate-950/40 rounded-2xl p-8 shadow-inner flex flex-col items-center text-center space-y-4 max-w-xl mx-auto">
                             <div className="p-3.5 bg-slate-900 rounded-full text-slate-400">
-                                <svg className="w-8 h-8" fill="currentColor" viewBox="0 0 24 24">
+                                <svg className="w-8 h-8" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                                     <path fillRule="evenodd" clipRule="evenodd" d="M12 2C6.477 2 2 6.477 2 12c0 4.42 2.87 8.17 6.84 9.5.5.08.66-.23.66-.5v-1.69c-2.77.6-3.36-1.34-3.36-1.34-.46-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.6.07-.6 1 .07 1.53 1.03 1.53 1.03.87 1.52 2.34 1.07 2.91.83.09-.65.35-1.09.63-1.34-2.22-.25-4.55-1.11-4.55-4.92 0-1.11.38-2 1.03-2.71-.1-.25-.45-1.29.1-2.64 0 0 .84-.27 2.75 1.02.79-.22 1.65-.33 2.5-.33.85 0 1.71.11 2.5.33 1.91-1.29 2.75-1.02 2.75-1.02.55 1.35.2 2.39.1 2.64.65.71 1.03 1.6 1.03 2.71 0 3.82-2.34 4.66-4.57 4.91.36.31.69.92.69 1.85V21c0 .27.16.59.67.5C19.14 20.16 22 16.42 22 12A10 10 0 0012 2z" />
                                 </svg>
                             </div>
                             <div className="space-y-1.5 select-none">
-                                <h4 className="font-bold text-slate-200">GitHub Verification Required</h4>
-                                <p className="text-xs text-slate-500 max-w-sm leading-relaxed font-medium">To ensure benchmark validity and trace contributor identity, manual entry is disabled. Please verify via GitHub OAuth to proceed.</p>
+                                <h3 className="font-bold text-slate-200">Sign in with GitHub</h3>
+                                <p className="text-xs text-slate-500 max-w-sm leading-relaxed font-medium">Submissions are tied to your GitHub account, so reviewers know who sent each run.</p>
                             </div>
                             {!isConfigured ? (
-                                <div className="relative group/tooltip inline-block w-full sm:w-auto">
-                                    <button
-                                        type="button"
-                                        disabled
-                                        className="w-full px-5 py-2.5 rounded-xl text-xs flex items-center justify-center gap-2 border border-slate-900 text-slate-500 bg-slate-900/20 cursor-not-allowed opacity-50 select-none shadow-md"
-                                    >
-                                        Authenticate with GitHub
-                                    </button>
-                                    <div className="absolute left-1/2 -translate-x-1/2 bottom-full mb-2 px-3 py-2 bg-slate-900 border border-slate-800 text-slate-200 text-xs font-medium rounded-xl opacity-0 invisible group-hover/tooltip:opacity-100 group-hover/tooltip:visible transition-all duration-200 shadow-2xl z-[9999] w-64 pointer-events-none leading-relaxed text-center">
-                                        GitHub Login is not configured yet.
+                                // Said in the page, not in a hover tooltip on a disabled
+                                // button that keyboard and screen-reader users never get.
+                                <div className="w-full space-y-3">
+                                    <p id="wizard-github-unconfigured" className="surface-light rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-left text-xs leading-relaxed text-amber-900">
+                                        GitHub sign-in isn’t configured on this server, so runs can’t be submitted for review here. You can still save them in this browser
+                                        and curate them in My work.
+                                    </p>
+                                    <div className="flex flex-wrap items-center justify-center gap-2">
+                                        <button
+                                            type="button"
+                                            disabled
+                                            aria-describedby="wizard-github-unconfigured"
+                                            className="px-5 py-2.5 rounded-xl text-xs flex items-center justify-center gap-2 border border-slate-900 text-slate-500 bg-slate-900/20 cursor-not-allowed opacity-50 select-none shadow-md"
+                                        >
+                                            Authenticate with GitHub
+                                        </button>
+                                        <Button size="sm" variant="secondary" onClick={handleStageLocally} disabled={validCount === 0 || stagedFiles.some(f => !f.isSkipped && f.validation.errors.length > 0)}>
+                                            Save to My work instead
+                                        </Button>
                                     </div>
                                 </div>
                             ) : (
@@ -2665,12 +2722,12 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                             <div className="flex items-center justify-between">
                                 <div className="flex items-center gap-1.5 select-none">
                                     <Check className="text-emerald-500" size={14} />
-                                    <span className="text-xs font-bold text-emerald-400 uppercase tracking-wider">Authenticated via GitHub</span>
+                                    <span className="text-xs font-semibold text-emerald-400 uppercase tracking-wider">Authenticated via GitHub</span>
                                 </div>
                                 <button
                                     type="button"
                                     onClick={handleGithubDisconnect}
-                                    className="text-[10px] text-red-500 hover:text-red-400 font-bold uppercase tracking-wider hover:bg-red-500/5 px-2 py-0.5 rounded transition-all border border-red-500/20 cursor-pointer"
+                                    className="label-caps text-red-500 hover:text-red-400 hover:bg-red-500/5 px-2 py-0.5 rounded transition-all border border-red-500/20 cursor-pointer"
                                 >
                                     Disconnect
                                 </button>
@@ -2693,7 +2750,7 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                     {!isPlaygroundMode && (
                         <div className="space-y-2">
                             <Label className="uppercase tracking-wider mb-0 select-none">Developer Certificate of Origin (DCO)</Label>
-                            <div className="border border-slate-900/60 bg-slate-950/65 p-4 rounded-xl h-36 overflow-y-auto text-[10px] font-mono leading-relaxed text-slate-400 shadow-inner">
+                            <div className="border border-slate-900/60 bg-slate-950/65 p-4 rounded-xl h-36 overflow-y-auto text-tiny font-mono leading-relaxed text-slate-400 shadow-inner">
                                 <p className="font-bold mb-2">Developer Certificate of Origin Version 1.1</p>
                                 <p className="mb-2">By making a contribution to this project, I certify that:</p>
                                 <p className="mb-2">(a) The contribution was created in whole or in part by me and I have the right to submit it under the open source license indicated in the file; or</p>
@@ -2765,19 +2822,19 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
             <div className="flex-1 flex flex-col p-6 overflow-y-auto space-y-6 bg-transparent">
                 <div className="max-w-2xl mx-auto w-full space-y-6 text-slate-200">
                     <div className="text-center py-4 select-none">
-                        <CheckCircle size={48} className="text-cyan-500 mx-auto mb-3" />
-                        <h3 className="text-base font-extrabold text-slate-100 tracking-tight">Ready to Submit</h3>
-                        <p className="text-xs text-slate-500 mt-1">Review the summary below before pushing to the review queue.</p>
+                        <CheckCircle size={48} className="text-accent-600 mx-auto mb-3" />
+                        <h2 className="text-base font-extrabold text-slate-100 tracking-tight">Ready to submit</h2>
+                        <p className="text-xs text-slate-500 mt-1">Check the summary, then submit the runs for review. They’re Published once a reviewer approves them.</p>
                     </div>
 
                     <div className="bg-slate-950/40 rounded-2xl border border-slate-900/80 p-5 space-y-4 shadow-inner">
                         <div className="flex justify-between items-center text-xs pb-3 border-b border-slate-900/60 select-none">
-                            <span className="text-slate-500 font-semibold">Total Runs Selected</span>
-                            <span className="font-bold text-slate-200">{validBundles.length} runs</span>
+                            <span className="text-slate-500 font-semibold">Runs to submit</span>
+                            <span className="font-bold text-slate-200">{validBundles.length} run{validBundles.length === 1 ? '' : 's'}</span>
                         </div>
                         
                         <div className="space-y-3">
-                            <span className="text-[10px] font-extrabold text-slate-500 uppercase tracking-widest block select-none">Staging Summary</span>
+                            <span className="label-caps text-slate-500 block select-none">Runs</span>
                             <div className="space-y-2 max-h-40 overflow-y-auto">
                                 {validBundles.map(b => (
                                     <div key={b.id} className="flex justify-between items-center text-xs bg-slate-950/60 border border-slate-900/40 px-3.5 py-2 rounded-xl">
@@ -2797,7 +2854,7 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                         </div>
 
                         <div className="space-y-2 pt-2">
-                            <span className="text-[10px] font-extrabold text-slate-500 uppercase tracking-widest block select-none">Attribution & Compliance</span>
+                            <span className="label-caps text-slate-500 block select-none">Attribution & Compliance</span>
                             <div className="grid grid-cols-2 gap-4 text-xs">
                                 <div>
                                     <span className="text-slate-550 block mb-0.5 select-none">Contributor</span>
@@ -2846,21 +2903,18 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                     {/* Visibility Selection Section */}
                     <div className="bg-slate-950/40 rounded-2xl border border-slate-900/80 p-5 space-y-3 shadow-inner">
                         <div>
-                            <h4 className="text-xs font-bold text-slate-200 uppercase tracking-wider">Benchmark Visibility</h4>
-                            <p className="text-[11px] text-slate-400 mt-0.5">Select the visibility and publishing workflow for this submission.</p>
+                            <h3 className="text-xs font-semibold text-slate-200 uppercase tracking-wider">Visibility</h3>
+                            <p className="text-micro text-slate-400 mt-0.5">Choose whether these runs go to a reviewer or are saved unlisted.</p>
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                            <div 
-                                onClick={() => setTargetVisibility('submitted_pending_review')}
-                                className={`p-3.5 rounded-xl border cursor-pointer transition-all ${
-                                    targetVisibility === 'submitted_pending_review'
+                            <label
+                                className={cn('block p-3.5 rounded-xl border cursor-pointer transition-all', targetVisibility === 'submitted_pending_review'
                                     ? 'bg-emerald-500/10 border-emerald-500/50 shadow-[0_0_15px_rgba(16,185,129,0.1)]'
-                                    : 'bg-slate-900/40 border-slate-800/80 hover:border-slate-700'
-                                }`}
+                                    : 'bg-slate-900/40 border-slate-800/80 hover:border-slate-700')}
                             >
-                                <div className="flex items-center justify-between mb-1">
+                                <span className="flex items-center justify-between mb-1">
                                     <span className="text-xs font-bold text-emerald-400">
-                                        Public Review
+                                        Submit for review
                                     </span>
                                     <input 
                                         type="radio" 
@@ -2869,22 +2923,19 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                         onChange={() => setTargetVisibility('submitted_pending_review')}
                                         className="accent-emerald-500 cursor-pointer"
                                     />
-                                </div>
-                                <p className="text-[10px] text-slate-400 leading-normal">
-                                    Submits to the maintainer review queue for formal verification and publishing on the global grid.
-                                </p>
-                            </div>
+                                </span>
+                                <span className="block text-tiny text-slate-400 leading-normal">
+                                    A reviewer checks the runs. Once they approve, the runs are Published for everyone.
+                                </span>
+                            </label>
 
-                            <div 
-                                onClick={() => setTargetVisibility('unlisted')}
-                                className={`p-3.5 rounded-xl border cursor-pointer transition-all ${
-                                    targetVisibility === 'unlisted'
-                                    ? 'bg-cyan-500/10 border-cyan-500/50 shadow-[0_0_15px_rgba(6,182,212,0.1)]'
-                                    : 'bg-slate-900/40 border-slate-800/80 hover:border-slate-700'
-                                }`}
+                            <label
+                                className={cn('block p-3.5 rounded-xl border cursor-pointer transition-all', targetVisibility === 'unlisted'
+                                    ? 'bg-accent-600/10 border-accent-600/50 shadow-[0_0_15px_rgba(6,182,212,0.1)]'
+                                    : 'bg-slate-900/40 border-slate-800/80 hover:border-slate-700')}
                             >
-                                <div className="flex items-center justify-between mb-1">
-                                    <span className="text-xs font-bold text-cyan-400">
+                                <span className="flex items-center justify-between mb-1">
+                                    <span className="text-xs font-bold text-accent-700">
                                         Unlisted
                                     </span>
                                     <input 
@@ -2892,13 +2943,13 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                         name="visibility" 
                                         checked={targetVisibility === 'unlisted'} 
                                         onChange={() => setTargetVisibility('unlisted')}
-                                        className="accent-cyan-500 cursor-pointer"
+                                        className="accent-accent-600 cursor-pointer"
                                     />
-                                </div>
-                                <p className="text-[10px] text-slate-400 leading-normal">
-                                    Experimental runs that haven't been reviewed yet.
-                                </p>
-                            </div>
+                                </span>
+                                <span className="block text-tiny text-slate-400 leading-normal">
+                                    Saved without review and left out of listings, for runs that are still experimental.
+                                </span>
+                            </label>
                         </div>
                     </div>
 
@@ -2914,7 +2965,7 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                         <div className="bg-amber-500/5 border border-amber-500/10 rounded-xl p-4 flex gap-3 text-xs leading-normal">
                             <ShieldAlert className="text-amber-500 shrink-0 mt-0.5" size={16} />
                             <p className="text-slate-400 font-medium">
-                                By submitting, you initiate a formal pull-request style review. Prism maintainers will inspect the payload, manifests, and evidence logs before merging these results into the public Results Store.
+                                A reviewer checks the report files, manifests and logs. Once they approve, the runs are Published in the Results store.
                             </p>
                         </div>
                     )}
@@ -3027,21 +3078,21 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                 {/* KPI metrics row */}
                 <div className="grid grid-cols-3 gap-3">
                     <div className="bg-slate-900 border border-slate-800/80 p-3 px-4 rounded-xl shadow-sm flex flex-col gap-1.5 justify-center">
-                        <span className="text-[10px] text-slate-400 uppercase tracking-wider font-bold">Avg Throughput</span>
+                        <span className="label-caps text-slate-400">Avg Throughput</span>
                         <div className="text-lg font-extrabold text-slate-200 font-mono leading-none">
-                            {avgThroughput} <span className="text-[10px] font-semibold text-slate-400">tok/s</span>
+                            {avgThroughput} <span className="text-tiny font-semibold text-slate-400">tok/s</span>
                         </div>
                     </div>
                     <div className="bg-slate-900 border border-slate-800/80 p-3 px-4 rounded-xl shadow-sm flex flex-col gap-1.5 justify-center">
-                        <span className="text-[10px] text-slate-400 uppercase tracking-wider font-bold">Max Throughput</span>
-                        <div className="text-lg font-extrabold text-cyan-400 font-mono leading-none">
-                            {maxThroughput} <span className="text-[10px] font-semibold text-slate-500">tok/s</span>
+                        <span className="label-caps text-slate-400">Max Throughput</span>
+                        <div className="text-lg font-extrabold text-accent-700 font-mono leading-none">
+                            {maxThroughput} <span className="text-tiny font-semibold text-slate-500">tok/s</span>
                         </div>
                     </div>
                     <div className="bg-slate-900 border border-slate-800/80 p-3 px-4 rounded-xl shadow-sm flex flex-col gap-1.5 justify-center">
-                        <span className="text-[10px] text-slate-400 uppercase tracking-wider font-bold">Avg Latency (E2E)</span>
+                        <span className="label-caps text-slate-400">Avg Latency (E2E)</span>
                         <div className="text-lg font-extrabold text-slate-200 font-mono leading-none">
-                            {avgLatency} <span className="text-[10px] font-semibold text-slate-400">ms</span>
+                            {avgLatency} <span className="text-tiny font-semibold text-slate-400">ms</span>
                         </div>
                     </div>
                 </div>
@@ -3060,21 +3111,21 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
 
                     {/* Data Grid / Stage Table */}
                     <div className="w-full bg-slate-900/40 border border-slate-800/60 rounded-xl p-4 flex flex-col shrink-0">
-                        <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider mb-3 block">Stage Details</span>
+                        <span className="label-caps text-slate-400 mb-3 block">Stage Details</span>
                         <div className="grid grid-cols-1 gap-3">
                             {filteredStagesList.map((stage, idx) => (
                                 <div key={stage.id} className="p-2.5 bg-slate-900/80 border border-slate-800 rounded-lg flex items-center justify-start gap-12 text-xs">
                                     <div>
-                                        <div className="font-bold text-slate-200 font-mono text-[10px] leading-tight">
+                                        <div className="font-bold text-slate-200 font-mono text-tiny leading-tight">
                                             Stage {idx + 1}: {stage.qps} QPS
                                         </div>
-                                        <div className="text-[9px] text-slate-400 mt-0 leading-tight">
+                                        <div className="text-tiny text-slate-400 mt-0 leading-tight">
                                             {stage.model} • {stage.hardware}
                                         </div>
                                     </div>
-                                    <div className="text-left font-mono text-[10px] font-bold text-slate-200 leading-tight">
+                                    <div className="text-left font-mono text-tiny font-bold text-slate-200 leading-tight">
                                         <div>Tput: {stage.throughput.toFixed(1)} tok/s</div>
-                                        <div className="text-slate-400 font-normal text-[9px] mt-0.5">Lat: {stage.latency.toFixed(1)} ms</div>
+                                        <div className="text-slate-400 font-normal text-tiny mt-0.5">Lat: {stage.latency.toFixed(1)} ms</div>
                                     </div>
                                 </div>
                             ))}
@@ -3086,103 +3137,135 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
     };
 
     const validCount = stagedFiles.filter(f => !f.isSkipped && f.validation.format && f.validation.errors.length === 0).length;
-    const _formatCount = stagedFiles.filter(f => !f.isSkipped && f.validation.format).length;
 
     return (
-        <div className="h-screen bg-[#02050b] text-slate-100 flex flex-col font-sans antialiased relative overflow-hidden pt-0 pl-28">
-            {/* Toast Stack */}
-            <div className="fixed top-20 right-4 z-[100000] flex flex-col gap-2 pointer-events-none">
+        <div className="min-h-full bg-slate-950 text-slate-100 flex flex-col font-sans antialiased relative overflow-x-hidden pt-0">
+            {/* Top right, under the header, as in the Results store: at the
+                bottom they covered the footer's hint next to Next. */}
+            <div className="fixed right-4 top-20 z-[100] flex flex-col gap-2" aria-live="polite">
                 {toasts.map(t => (
-                    <div key={t.id} className={cn(
-                        'pointer-events-auto px-4 py-3 rounded-lg shadow-lg text-white text-sm font-medium transition-all animate-in slide-in-from-right duration-300 flex items-center justify-between gap-4',
-                        t.type === 'error' ? 'bg-red-500/90 backdrop-blur' :
-                        t.type === 'success' ? 'bg-green-500/90 backdrop-blur' : 'bg-blue-600/90 backdrop-blur'
-                    )}>
-                        <span>{t.message}</span>
-                        <button onClick={() => removeToast(t.id)} className="hover:bg-white/20 rounded-full p-1 opacity-75 hover:opacity-100">
-                            <X size={14} />
+                    <div key={t.id} className="surface-light flex max-w-sm items-start gap-3 rounded-2xl bg-zinc-900 px-4 py-3 text-sm text-white shadow-lg">
+                        <span
+                            aria-hidden="true"
+                            className={cn('mt-1.5 h-2 w-2 shrink-0 rounded-full', t.type === 'error' ? 'bg-red-400' : t.type === 'success' ? 'bg-emerald-400' : 'bg-sky-400')}
+                        />
+                        <span className="flex-1">{t.message}</span>
+                        <button type="button" onClick={() => removeToast(t.id)} aria-label="Dismiss" className="rounded-full p-0.5 text-white/70 hover:bg-white/10 hover:text-white">
+                            <X size={14} aria-hidden="true" />
                         </button>
                     </div>
                 ))}
             </div>
-            {/* Ambient Aurora Glow */}
-            <div className="absolute top-[-10%] left-[20%] w-[600px] h-[400px] bg-cyan-950/15 rounded-full blur-[120px] pointer-events-none animate-pulse" style={{ animationDuration: '10s' }} />
-            <div className="absolute bottom-[5%] right-[5%] w-[500px] h-[350px] bg-purple-950/15 rounded-full blur-[130px] pointer-events-none animate-pulse" style={{ animationDelay: '2s', animationDuration: '12s' }} />
-            
-            {/* Dotted Backdrop Mesh */}
-            <div className="absolute inset-0 bg-[radial-gradient(#1e293b_1px,transparent_1px)] [background-size:24px_24px] opacity-40 pointer-events-none z-[1]" />
-            <div className="absolute top-1/4 left-0 w-full h-[1px] bg-gradient-to-r from-transparent via-cyan-500/5 to-transparent -skew-y-12 pointer-events-none z-[1]" />
-            <div className="absolute top-2/3 left-0 w-full h-[1px] bg-gradient-to-r from-transparent via-purple-500/5 to-transparent -skew-y-12 pointer-events-none z-[1]" />
-            {/* Header */}
-            <header className="w-full h-16 border-b border-slate-900/65 flex justify-between items-center px-6 bg-slate-950/20 backdrop-blur-md sticky top-0 z-[49]">
-                <div className="flex items-center gap-4">
-                    <button onClick={onNavigateBack} className="p-1.5 rounded-xl hover:bg-slate-900/60 text-slate-400 hover:text-white transition-colors cursor-pointer border border-transparent hover:border-slate-800/60">
-                        <ArrowLeft className="h-5 w-5" />
-                    </button>
-                    
-                    <div className="flex items-center gap-2.5 border-r border-slate-800 pr-4">
-                        <img src="https://llm-d.ai/img/llm-d-logotype-and-icon.png" alt="llm-d Logo" className="h-6 object-contain" />
-                        <span className="text-lg font-bold tracking-wide bg-clip-text text-transparent bg-gradient-to-r from-cyan-400 via-blue-500 to-purple-600 select-none">
-                            Prism
-                        </span>
-                    </div>
-
-                    <div className="flex items-center">
-                        <h1 className="text-sm font-semibold text-slate-200 tracking-wide select-none">Upload and Stage Benchmarks</h1>
-                    </div>
-                </div>
-            </header>
-            <div className="flex-1 flex flex-col bg-transparent overflow-hidden relative z-10">
+            <PageHeader
+                kicker="Prism toolkit"
+                // The nav's words: "Upload runs" on Internal Prism, "Submit a run"
+                // on a public one; its browser-only path is plain "Upload runs".
+                title={internal || uploadIntent === 'stage-locally' ? 'Upload runs' : submitFor(readInstanceMode()).label}
+                subtitle={
+                    internal
+                        ? 'Check Benchmark Report v0.2 files and preview their curves. Runs stay in this browser for now; curate them into a result in the Results store, then mark it official or ask an approver to.'
+                        : uploadIntent === 'stage-locally'
+                          ? 'Check Benchmark Report v0.2 files and preview their curves. The runs stay in this browser, in My work, until you submit them for review.'
+                          : 'Check Benchmark Report v0.2 files, preview their curves, then sign in with GitHub to submit the runs for review. They’re Published once a reviewer approves them.'
+                }
+                onNavigateBack={onNavigateBack}
+            />
+            <div className="mx-auto w-full max-w-6xl px-4 sm:px-6 py-8 flex-1 flex flex-col bg-transparent relative z-10 space-y-6">
 
                 {/* Wizard Steps Progress Indicator */}
                 {uploadIntent === 'submit-review' ? (
-                    <div className="bg-slate-950/40 backdrop-blur-md border-b border-slate-900/65 px-6 py-4 flex items-center justify-between">
-                        <div className="flex flex-wrap items-center gap-5 text-[13px] font-semibold text-slate-500 select-none">
-                            <span className={cn('flex items-center gap-2 transition-all', wizardStep === 1 ? 'text-cyan-400 font-extrabold scale-105' : 'text-slate-400')}>
-                                <span className={cn('w-7 h-7 rounded-full flex items-center justify-center text-xs font-mono font-bold transition-all', wizardStep === 1 ? 'bg-cyan-500/10 text-cyan-400 border-2 border-cyan-500/40 shadow-[0_0_12px_rgba(6,182,212,0.25)]' : 'bg-slate-950/60 border border-slate-900 text-slate-500')}>1</span>
-                                Upload Files
-                            </span>
-                            <ChevronRight size={14} className="text-slate-700 shrink-0" />
-                            <span className={cn('flex items-center gap-2 transition-all', wizardStep === 2 ? 'text-cyan-400 font-extrabold scale-105' : 'text-slate-400')}>
-                                <span className={cn('w-7 h-7 rounded-full flex items-center justify-center text-xs font-mono font-bold transition-all', wizardStep === 2 ? 'bg-cyan-500/10 text-cyan-400 border-2 border-cyan-500/40 shadow-[0_0_12px_rgba(6,182,212,0.25)]' : 'bg-slate-950/60 border border-slate-900 text-slate-500')}>2</span>
-                                Validation & Preview
-                            </span>
-                            <ChevronRight size={14} className="text-slate-700 shrink-0" />
-                            <span className={cn('flex items-center gap-2 transition-all', wizardStep === 3 ? 'text-cyan-400 font-extrabold scale-105' : 'text-slate-400')}>
-                                <span className={cn('w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-mono font-bold transition-all', wizardStep === 3 ? 'bg-cyan-500/10 text-cyan-400 border-2 border-cyan-500/40 shadow-[0_0_12px_rgba(6,182,212,0.25)]' : 'bg-slate-950/60 border border-slate-900 text-slate-500')}>3</span>
-                                {isPlaygroundMode ? 'Attribution' : 'Attribution & DCO'}
-                            </span>
-                            <ChevronRight size={14} className="text-slate-700 shrink-0" />
-                            <span className={cn('flex items-center gap-2 transition-all', wizardStep === 4 ? 'text-cyan-400 font-extrabold scale-105' : 'text-slate-400')}>
-                                <span className={cn('w-7 h-7 rounded-full flex items-center justify-center text-xs font-mono font-bold transition-all', wizardStep === 4 ? 'bg-cyan-500/10 text-cyan-400 border-2 border-cyan-500/40 shadow-[0_0_12px_rgba(6,182,212,0.25)]' : 'bg-slate-950/60 border border-slate-900 text-slate-500')}>4</span>
-                                Submit & Confirm
-                            </span>
+                    <div className="surface-light rounded-2xl border border-zinc-200 bg-zinc-50/80 px-5 py-3.5 flex flex-wrap items-center justify-between gap-4">
+                        <div className="flex flex-wrap items-center gap-4 text-xs font-medium text-zinc-500 select-none">
+                            {[
+                                { step: 1, label: 'Upload files' },
+                                { step: 2, label: 'Validation & preview' },
+                                { step: 3, label: isPlaygroundMode ? 'Attribution' : 'Attribution & DCO' },
+                                { step: 4, label: 'Submit for review' },
+                            ].map((item, idx) => (
+                                <React.Fragment key={item.step}>
+                                    {idx > 0 && <ChevronRight size={14} className="text-zinc-300 shrink-0" />}
+                                    <span className={cn('inline-flex items-center gap-2 transition-colors', wizardStep === item.step ? 'text-zinc-900 font-semibold' : 'text-zinc-500')}>
+                                        <span className={cn(
+                                            'w-6 h-6 rounded-full flex items-center justify-center text-micro font-mono font-semibold transition-all',
+                                            wizardStep === item.step
+                                                ? 'bg-zinc-900 text-white'
+                                                : wizardStep > item.step
+                                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                                : 'bg-white border border-zinc-200 text-zinc-500'
+                                        )}>
+                                            {wizardStep > item.step ? '✓' : item.step}
+                                        </span>
+                                        {item.label}
+                                    </span>
+                                </React.Fragment>
+                            ))}
                         </div>
                         {wizardStep === 2 && (
-                            <div className="text-xs font-semibold text-slate-400 font-mono bg-slate-900 border border-slate-800 px-3 py-1 rounded-xl shadow-sm">
+                            <div className="text-xs font-semibold text-zinc-700 font-mono bg-white border border-zinc-200 px-3 py-1 rounded-full">
                                 {validCount} of {stagedFiles.filter(f => !f.isSkipped).length} runs valid
                             </div>
                         )}
                     </div>
                 ) : (
-                    <div className="bg-slate-950/40 backdrop-blur-md border-b border-slate-900/65 px-6 py-4 flex items-center justify-between">
-                        <div className="flex flex-wrap items-center gap-5 text-[13px] font-semibold text-slate-500 select-none">
-                            <span className={cn('flex items-center gap-2 transition-all', wizardStep === 1 ? 'text-cyan-400 font-extrabold scale-105' : 'text-slate-400')}>
-                                <span className={cn('w-7 h-7 rounded-full flex items-center justify-center text-xs font-mono font-bold transition-all', wizardStep === 1 ? 'bg-cyan-500/10 text-cyan-400 border-2 border-cyan-500/40 shadow-[0_0_12px_rgba(6,182,212,0.25)]' : 'bg-slate-950/60 border border-slate-900 text-slate-500')}>1</span>
-                                Upload Files
-                            </span>
-                            <ChevronRight size={14} className="text-slate-700 shrink-0" />
-                            <span className={cn('flex items-center gap-2 transition-all', wizardStep === 2 ? 'text-cyan-400 font-extrabold scale-105' : 'text-slate-400')}>
-                                <span className={cn('w-7 h-7 rounded-full flex items-center justify-center text-xs font-mono font-bold transition-all', wizardStep === 2 ? 'bg-cyan-500/10 text-cyan-400 border-2 border-cyan-500/40 shadow-[0_0_12px_rgba(6,182,212,0.25)]' : 'bg-slate-950/60 border border-slate-900 text-slate-500')}>2</span>
-                                Validation & Preview
-                            </span>
+                    <div className="surface-light rounded-2xl border border-zinc-200 bg-zinc-50/80 px-5 py-3.5 flex items-center justify-between">
+                        <div className="flex flex-wrap items-center gap-4 text-xs font-medium text-zinc-500 select-none">
+                            {[
+                                { step: 1, label: 'Upload files' },
+                                { step: 2, label: 'Validation & preview' },
+                            ].map((item, idx) => (
+                                <React.Fragment key={item.step}>
+                                    {idx > 0 && <ChevronRight size={14} className="text-zinc-300 shrink-0" />}
+                                    <span className={cn('inline-flex items-center gap-2 transition-colors', wizardStep === item.step ? 'text-zinc-900 font-semibold' : 'text-zinc-500')}>
+                                        <span className={cn(
+                                            'w-6 h-6 rounded-full flex items-center justify-center text-micro font-mono font-semibold transition-all',
+                                            wizardStep === item.step
+                                                ? 'bg-zinc-900 text-white'
+                                                : 'bg-white border border-zinc-200 text-zinc-500'
+                                        )}>
+                                            {item.step}
+                                        </span>
+                                        {item.label}
+                                    </span>
+                                </React.Fragment>
+                            ))}
                         </div>
                     </div>
                 )}
 
+                {/* Files the last upload couldn't use, each with why (RSP-3). */}
+                {wizardStep <= 2 && droppedFiles.length > 0 && (
+                    <div role="alert" className="surface-light rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-900">
+                        <div className="flex items-start justify-between gap-3">
+                            <p className="font-semibold">
+                                {droppedFiles.length} file{droppedFiles.length === 1 ? ' wasn’t' : 's weren’t'} loaded
+                            </p>
+                            <button
+                                type="button"
+                                onClick={() => setDroppedFiles([])}
+                                aria-label="Dismiss the list of files that weren’t loaded"
+                                className="rounded-full p-0.5 text-red-700 hover:bg-red-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
+                            >
+                                <X size={14} aria-hidden="true" />
+                            </button>
+                        </div>
+                        <ul className="mt-1.5 list-disc space-y-0.5 pl-5">
+                            {droppedFiles.map((f, i) => (
+                                <li key={`${f.name}-${i}`}>
+                                    <span className="font-mono">{f.name}</span>: {f.reason}.
+                                </li>
+                            ))}
+                        </ul>
+                        <p className="mt-2 text-red-800">
+                            Prism reads Benchmark Report v0.2 files (and inference-perf reports), one file per stage.{' '}
+                            <a href={REPORT_FORMAT_URL} target="_blank" rel="noopener noreferrer" className="font-semibold underline underline-offset-2">
+                                Report format<span className="sr-only"> (opens in a new tab)</span> ↗
+                            </a>
+                        </p>
+                    </div>
+                )}
 
                 {/* Content */}
-                <div className="flex-1 flex overflow-hidden">
+                <div className="flex-1 flex overflow-hidden rounded-3xl border border-slate-800 bg-slate-900/40 shadow-xs">
                     {isHydratingStaged ? (
                         <div className="w-full flex flex-col items-center justify-center p-8 min-h-[50vh] gap-3 text-slate-400">
                             <Spinner size="md" />
@@ -3194,38 +3277,39 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                     {wizardStep === 1 && (
                         <div className={cn(
                             stagedFiles.length === 0
-                            ? 'w-full flex items-center justify-center p-8 min-h-[70vh]'
+                            ? 'w-full flex items-center justify-center p-8 py-12'
                             : (isUploadSidebarCollapsed ? 'w-0 p-0 overflow-hidden border-r-0' : 'w-1/3 border-r border-slate-900/60 p-6'),
                             'flex flex-col bg-slate-950/20 backdrop-blur-md transition-all duration-300 relative'
                         )}>
                             <div className={stagedFiles.length === 0 ? 'max-w-md w-full bg-slate-900/30 border border-slate-900/50 p-6 rounded-2xl shadow-xl space-y-4' : 'flex flex-col h-full'}>
-                            {/* Workflow Option Description */}
+                            {/* What this upload does, in the instance's words. */}
                             <div className="mb-5 space-y-2 select-none">
                                 {uploadIntent === 'stage-locally' ? (
                                     <>
-                                        <p className="text-xs font-bold text-slate-200">
-                                            Stage & Preview Benchmark Runs
-                                        </p>
+                                        <h2 className="text-xs font-bold text-slate-200">Check your run files</h2>
                                         <p className="text-xs text-slate-500 leading-normal">
-                                            Upload your benchmark run files to validate their structure and preview the performance curves locally. Staged runs are stored in your local session and will not be published to the public Results store.
+                                            {internal
+                                                ? 'Upload your benchmark run files to check their structure and preview the performance curves. They stay in this browser for now and show up in My work, ready to curate into a result.'
+                                                : 'Upload your benchmark run files to check their structure and preview the performance curves. They stay in this browser, in My work; nothing is submitted for review until you choose to.'}
                                         </p>
                                     </>
                                 ) : (
                                     <>
-                                        <p className="text-xs font-bold text-slate-200">
-                                            Publish Benchmarks to Results Store
-                                        </p>
+                                        <h2 className="text-xs font-bold text-slate-200">Submit runs for review</h2>
                                         <p className="text-xs text-slate-500 leading-normal">
-                                            Upload your benchmark run files to validate them, edit their metadata, add developer attribution, and submit them to be reviewed and published to the public Results store.
+                                            Upload your run’s report files to check them and preview the curves. Then sign in with GitHub, sign off on the DCO and submit them. They’re Published once a reviewer approves them.
                                         </p>
                                     </>
                                 )}
                             </div>
 
-                            {/* Ingestion Source Switch (Only visible for Submit Review) */}
-                            {uploadIntent === 'submit-review' && (
-                                <div className="mb-4 flex bg-slate-950/60 border border-slate-900/60 p-1 rounded-xl">
+                            {/* Where the runs come from (submit path only). Hidden while the
+                                bucket scan only stages a sample run (CLOUD_SCAN_READY). */}
+                            {CLOUD_SCAN_READY && uploadIntent === 'submit-review' && (
+                                <div className="mb-4 flex bg-slate-950/60 border border-slate-900/60 p-1 rounded-xl" role="group" aria-label="Where the runs come from">
                                     <button
+                                        type="button"
+                                        aria-pressed={ingestionSource === 'local'}
                                         onClick={() => setIngestionSource('local')}
                                         className={cn(
                                             'flex-1 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer',
@@ -3234,9 +3318,11 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                             : 'text-slate-500 hover:text-slate-300'
                                         )}
                                     >
-                                        Local Ingestion
+                                        Files
                                     </button>
                                     <button
+                                        type="button"
+                                        aria-pressed={ingestionSource === 'cloud'}
                                         onClick={() => setIngestionSource('cloud')}
                                         className={cn(
                                             'flex-1 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer',
@@ -3245,12 +3331,12 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                             : 'text-slate-500 hover:text-slate-300'
                                         )}
                                     >
-                                        Cloud Ingestion
+                                        Cloud bucket
                                     </button>
                                 </div>
                             )}
 
-                        {ingestionSource === 'local' ? (
+                        {activeSource === 'local' ? (
                             <div 
                                 onDragOver={handleDragOver}
                                 onDragLeave={handleDragLeave}
@@ -3258,16 +3344,22 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                 className={cn(
                                     'flex-1 border-2 border-dashed rounded-2xl flex flex-col items-center justify-center p-6 text-center transition-all bg-slate-950/40',
                                     isDragging
-                                    ? 'border-cyan-500 bg-cyan-500/5 shadow-[0_0_15px_rgba(6,182,212,0.05)]'
-                                    : 'border-slate-900 hover:border-cyan-500/50'
+                                    ? 'border-accent-600 bg-accent-600/5 shadow-[0_0_15px_rgba(6,182,212,0.05)]'
+                                    : 'border-slate-900 hover:border-accent-600/50'
                                 )}
                             >
-                                <UploadCloud size={48} className={cn('mb-4', isDragging ? 'text-cyan-400' : 'text-slate-500')} />
-                                <h3 className="font-semibold text-slate-200 mb-2 select-none">Drag & Drop files here</h3>
-                                <p className="text-xs text-slate-500 mb-6">Supports .yaml and .json benchmark reports.</p>
+                                <UploadCloud size={48} aria-hidden="true" className={cn('mb-4', isDragging ? 'text-accent-700' : 'text-slate-500')} />
+                                {/* An instruction, not a section: a heading here skipped from h1 to h3. */}
+                                <p className="font-semibold text-slate-200 mb-2 select-none">Drag &amp; drop files here</p>
+                                <p className="text-xs text-slate-500 mb-6">
+                                    Benchmark Report v0.2 files (.yaml or .json), one per stage.{' '}
+                                    <a href={REPORT_FORMAT_URL} target="_blank" rel="noopener noreferrer" className="font-semibold text-accent-700 underline underline-offset-2">
+                                        Report format<span className="sr-only"> (opens in a new tab)</span> ↗
+                                    </a>
+                                </p>
                                 
                                 <div className="flex flex-col gap-2 w-full max-w-xs">
-                                    <label className="relative flex items-center justify-center px-4 py-2 bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white text-xs font-semibold rounded-xl cursor-pointer transition-all shadow-md">
+                                    <label className="relative flex items-center justify-center px-4 py-2 bg-gradient-to-r from-accent-400 to-blue-600 hover:from-accent-600 hover:to-blue-500 text-white text-xs font-semibold rounded-xl cursor-pointer transition-all shadow-md">
                                         Browse Files
                                         <input type="file" multiple accept=".yaml,.yml,.json" className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" onChange={handleFileInput} />
                                     </label>
@@ -3281,12 +3373,12 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                         ) : (
                             <div className="flex-1 flex flex-col justify-between bg-slate-950/40 p-5 rounded-2xl border border-slate-900 shadow-inner">
                                 <div className="space-y-4">
-                                    <div className="flex items-center gap-2 text-cyan-400 font-semibold text-xs">
-                                        <UploadCloud size={16} />
-                                        <span>Cloud Bucket Import</span>
+                                    <div className="flex items-center gap-2 text-accent-700 font-semibold text-xs">
+                                        <UploadCloud size={16} aria-hidden="true" />
+                                        <span>Cloud bucket</span>
                                     </div>
                                     <p className="text-xs text-slate-500">
-                                        Ingest verified benchmark runs directly from object storage (Google Cloud Storage or AWS S3).
+                                        Load runs from a Google Cloud Storage or Amazon S3 folder.
                                     </p>
                                     
                                     <div>
@@ -3312,16 +3404,18 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                         />
                                     </div>
                                     
-                                    <div className="bg-cyan-500/5 border border-cyan-500/10 rounded-xl p-2.5 text-[10px] text-slate-500 leading-normal">
-                                        Note: Requires matching bucket permissions or configured service account roles. Click scan to ingest.
+                                    {/* handleCloudScan doesn't read the bucket yet: it builds a sample run. */}
+                                    <div className="bg-accent-600/5 border border-accent-600/10 rounded-xl p-2.5 text-tiny text-slate-500 leading-normal">
+                                        Preview: scanning isn’t connected to buckets yet. Scan adds a sample run (Llama-3-8B on H100 ×8) so you can try the next steps.
                                     </div>
                                 </div>
 
                                 <button 
+                                    type="button"
                                     onClick={handleCloudScan}
-                                    className="w-full py-2 bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-semibold text-xs rounded-xl shadow-md hover:shadow-cyan-500/10 transition-all flex items-center justify-center gap-1.5 mt-4 cursor-pointer"
+                                    className="w-full py-2 bg-gradient-to-r from-accent-400 to-blue-600 hover:from-accent-600 hover:to-blue-500 text-white font-semibold text-xs rounded-xl shadow-md hover:shadow-accent-600/10 transition-all flex items-center justify-center gap-1.5 mt-4 cursor-pointer"
                                 >
-                                    <UploadCloud size={14} /> Scan & Stage Cloud Run
+                                    <UploadCloud size={14} aria-hidden="true" /> Scan bucket
                                 </button>
                             </div>
                         )}
@@ -3337,7 +3431,7 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                     )}>
                         {stagedFiles.length === 0 ? (
                             <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center">
-                                <div className="w-16 h-16 rounded-3xl flex items-center justify-center mb-5 shadow-[0_0_30px_rgba(34,211,238,0.15)] bg-cyan-500/10 border border-cyan-500/20 text-cyan-400">
+                                <div className="w-16 h-16 rounded-3xl flex items-center justify-center mb-5 shadow-[0_0_30px_rgba(34,211,238,0.15)] bg-accent-600/10 border border-accent-600/20 text-accent-700">
                                     <UploadCloud className="w-8 h-8" />
                                 </div>
                                 <h3 className="text-sm font-bold text-slate-200 mb-2 select-none">
@@ -3348,11 +3442,11 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                 </p>
                                 <div className="text-xs text-slate-500 border-t border-slate-900 pt-4 space-y-1.5 w-full max-w-[240px] text-left select-none">
                                     <div className="flex items-center gap-1.5">
-                                        <Check size={12} className="text-cyan-400" />
+                                        <Check size={12} className="text-accent-700" />
                                         <span>Supports `prism_benchmark_v0.2` logs</span>
                                     </div>
                                     <div className="flex items-center gap-1.5">
-                                        <Check size={12} className="text-cyan-500" />
+                                        <Check size={12} className="text-accent-600" />
                                         <span>Requires GitHub login to submit runs</span>
                                     </div>
                                 </div>
@@ -3363,13 +3457,24 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                     <div className="bg-amber-500/10 border border-amber-500/20 text-amber-250 p-3.5 rounded-xl text-xs flex items-start gap-2.5 leading-normal shadow-[0_4px_20px_rgba(245,158,11,0.05)] select-none">
                                         <AlertCircle size={16} className="text-amber-500 shrink-0 mt-0.5 animate-pulse" />
                                         <div className="flex-1">
-                                            <span className="font-bold text-amber-450 block mb-0.5">Verification Required for Inferred Metadata</span>
-                                            Prism has auto-populated some metadata fields (such as Model Name or Hardware Specs) by guessing/inferring from configuration files or folder structures. Please verify all fields marked with <Badge tone="warning" size="xs" className="px-1 text-[10px] font-extrabold font-mono mx-0.5">Inferred</Badge> before continuing to publish to the Results store.
+                                            <span className="font-bold text-amber-450 block mb-0.5">Check the guessed fields</span>
+                                            Prism filled in some fields (such as the model name or hardware) by guessing from configuration files or folder names. Check every field marked <Badge tone="warning" size="xs" className="px-1 text-tiny font-extrabold font-mono mx-0.5">Inferred</Badge> before you continue.
                                         </div>
                                     </div>
                                 )}
                                 <div className="flex flex-wrap items-center justify-between bg-slate-900/60 p-3 rounded-xl border border-slate-800 text-xs mb-3 gap-2">
                                     <div className="flex items-center gap-3">
+                                        {wizardStep === 1 && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setIsUploadSidebarCollapsed(!isUploadSidebarCollapsed)}
+                                                aria-expanded={!isUploadSidebarCollapsed}
+                                                className="p-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800/80 text-slate-400 hover:text-accent-700 cursor-pointer transition-all flex items-center gap-1 select-none"
+                                            >
+                                                {isUploadSidebarCollapsed ? <ChevronRight size={14} className="text-accent-700" aria-hidden="true" /> : <ChevronLeft size={14} aria-hidden="true" />}
+                                                <span className="label-caps px-0.5">{isUploadSidebarCollapsed ? 'Show the upload panel' : 'Hide the upload panel'}</span>
+                                            </button>
+                                        )}
                                         <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-300 select-none">
                                             <Checkbox
                                                 checked={stagedFiles.length > 0 && selectedBundleIds.length === stagedFiles.filter(b => !b.isSkipped).length}
@@ -3449,7 +3554,7 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                         }
                                         return isInferred 
                                             ? "border-amber-500/30 hover:border-amber-500/50 focus:border-amber-500/70 focus:bg-amber-950/10" 
-                                             : "border-slate-800/40 hover:border-slate-700/60 focus:border-cyan-500/35 focus:bg-slate-900/50";
+                                             : "border-slate-800/40 hover:border-slate-700/60 focus:border-accent-600/35 focus:bg-slate-900/50";
                                     };
                                     
                                     // Find inference engine
@@ -3504,15 +3609,15 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                                     )}
                                                     <div className="flex flex-col">
                                                         <div className="flex items-center gap-2">
-                                                            <span className="text-sm font-bold text-slate-800 dark:text-slate-200 select-all">{bundle.payload.model_name || <span className="text-red-400 italic font-normal">Missing</span>}</span>
+                                                            <h2 className="text-sm font-bold text-slate-800 dark:text-slate-200 select-all">{bundle.payload.model_name || <span className="text-red-400 italic font-normal">Missing</span>}</h2>
                                                             {Boolean(bundle.payload?.forked_from || bundle.forked_from) && (
-                                                                <Badge tone="info" size="xs" className="px-1.5 py-0.5 font-bold flex items-center gap-1 text-[10px] bg-blue-500/10 text-blue-400 border-blue-500/30">
+                                                                <Badge tone="info" size="xs" className="px-1.5 py-0.5 font-bold flex items-center gap-1 text-tiny bg-blue-500/10 text-blue-400 border-blue-500/30">
                                                                     <GitFork size={10} />
                                                                     <span>Forked</span>
                                                                 </Badge>
                                                             )}
                                                             {bundle.isCoalesced && !bundle.isAutoCoalesced && (
-                                                                <Badge tone="info" size="xs" className="px-1.5 py-0.5 font-bold flex items-center gap-1 text-[10px]">
+                                                                <Badge tone="info" size="xs" className="px-1.5 py-0.5 font-bold flex items-center gap-1 text-tiny">
                                                                     <Layers size={10} />
                                                                     <span>Coalesced ({bundle.payload.entries?.length || 0} stages)</span>
                                                                 </Badge>
@@ -3520,20 +3625,60 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                                         </div>
                                                         <span className="text-xs text-slate-500 dark:text-slate-400 select-all font-mono opacity-80 mt-0.5">{bundle.dirKey}</span>
                                                         
-                                                        {wizardStep === 2 && (() => {
-                                                            const similarRuns = getSimilarBenchmarks(bundle);
-                                                            if (similarRuns.length === 0) return null;
-                                                            return (
-                                                                <div className="flex flex-wrap items-center gap-2 mt-2">
-                                                                    <span className="inline-flex items-center gap-1.5 text-[10px] font-extrabold bg-cyan-50 dark:bg-cyan-950/30 text-cyan-700 dark:text-cyan-400 px-2.5 py-0.5 rounded border border-cyan-200 dark:border-cyan-900/50 hover:bg-cyan-100 dark:hover:bg-cyan-900/70 cursor-pointer select-none transition-colors shadow-sm animate-in fade-in zoom-in-95 duration-150"
+                                                        <div className="flex flex-wrap items-center gap-2 mt-2">
+                                                            {/* Format Check Tag */}
+                                                            {bundle.validation.format && bundle.validation.errors.filter(e => !e.toLowerCase().includes('model') && !e.toLowerCase().includes('hardware') && !e.toLowerCase().includes('attribution')).length === 0 ? (
+                                                                <Badge tone="success" className="gap-1 normal-case tracking-normal animate-in fade-in zoom-in-95 duration-150">
+                                                                    <Check size={10} className="shrink-0 text-emerald-500" /> Format: {bundle.validation.format || 'brv02'}
+                                                                </Badge>
+                                                            ) : (
+                                                                <Badge tone="danger" className="gap-1 normal-case tracking-normal animate-in fade-in zoom-in-95 duration-150">
+                                                                    <X size={10} className="shrink-0 text-red-500" /> Format: Invalid
+                                                                </Badge>
+                                                            )}
+
+                                                            {/* Inferred Warning Tag */}
+                                                            {(bundle.payload.modelNameInferred || bundle.payload.hardwareInferred || bundle.payload.acceleratorCountInferred) && (
+                                                                <Badge tone="warning" className="gap-1 normal-case tracking-normal font-extrabold animate-pulse" title="This run has fields guessed from folder names or configuration. Click to expand and verify them.">
+                                                                    ⚠️ Verification Required
+                                                                </Badge>
+                                                            )}
+
+                                                            {/* Hardware Check Tag */}
+                                                            {bundle.validation.hasHardware && bundle.payload.hardware?.hardware_name && bundle.payload.hardware.hardware_name !== 'Unknown' && bundle.payload.hardware.hardware_name !== 'Unknown Hardware' ? (
+                                                                <Badge tone="success" className="gap-1 normal-case tracking-normal animate-in fade-in zoom-in-95 duration-150">
+                                                                    <Check size={10} className="shrink-0 text-emerald-500" /> Hardware: {bundle.payload.hardware?.hardware_name}
+                                                                </Badge>
+                                                            ) : (
+                                                                <Badge tone="warning" className="gap-1 normal-case tracking-normal animate-in fade-in zoom-in-95 duration-150">
+                                                                    <X size={10} className="shrink-0 text-amber-500" /> Hardware: {bundle.payload.hardware?.hardware_name || 'Unknown'} (Optional)
+                                                                </Badge>
+                                                            )}
+
+                                                            {/* Attribution Check Tag: public only (Internal Prism has no attribution step). */}
+                                                            {internal ? null : bundle.payload.attribution ? (
+                                                                <Badge tone="success" className="gap-1 normal-case tracking-normal animate-in fade-in zoom-in-95 duration-150">
+                                                                    <Check size={10} className="shrink-0 text-emerald-500" /> Attribution: {bundle.payload.attribution.author || 'Author'} ({bundle.payload.attribution.organization || 'Org'})
+                                                                </Badge>
+                                                            ) : (
+                                                                <Badge tone="warning" className="gap-1 normal-case tracking-normal animate-in fade-in zoom-in-95 duration-150">
+                                                                    <X size={10} className="shrink-0 text-amber-500" /> Attribution: Missing (Optional)
+                                                                </Badge>
+                                                            )}
+
+                                                            {(() => {
+                                                                const similarRuns = getSimilarBenchmarks(bundle);
+                                                                if (wizardStep !== 2 || similarRuns.length === 0) return null;
+                                                                return (
+                                                                    <span className="inline-flex items-center gap-1.5 text-tiny font-extrabold bg-accent-950 dark:bg-accent-50/30 text-accent-300 dark:text-accent-700 px-2.5 py-0.5 rounded border border-accent-900 dark:border-accent-100/50 hover:bg-accent-950 dark:hover:bg-accent-100/70 cursor-pointer select-none transition-colors shadow-sm animate-in fade-in zoom-in-95 duration-150"
                                                                           onClick={(e) => { e.stopPropagation(); if (!bundle.isExpanded) toggleExpand(bundle.id); }}
-                                                                          title="Click to view similar public benchmarks and sync configurations"
+                                                                          title={internal ? 'Click to view similar runs in this Prism and sync configurations' : 'Click to view similar public benchmarks and sync configurations'}
                                                                     >
-                                                                        🔍 {similarRuns.length} similar public runs
+                                                                        🔍 {similarRuns.length} similar {internal ? '' : 'public '}runs
                                                                     </span>
-                                                                </div>
-                                                            );
-                                                        })()}
+                                                                );
+                                                            })()}
+                                                        </div>
                                                     </div>
                                                 </div>
                                                 <div className="flex items-center gap-3">
@@ -3548,13 +3693,24 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                                         </button>
                                                     )}
                                                     <button 
+                                                        type="button"
                                                         onClick={(e) => { e.stopPropagation(); removeFile(bundle.id); }}
                                                         className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded transition-colors"
                                                         title="Skip run"
+                                                        aria-label={`Skip ${bundle.name || bundle.payload.model_name || 'this run'}`}
                                                     >
-                                                        <Trash2 size={16} />
+                                                        <Trash2 size={16} aria-hidden="true" />
                                                     </button>
-                                                    {bundle.isExpanded ? <ChevronDown size={18} className="text-slate-400" /> : <ChevronRight size={18} className="text-slate-400" />}
+                                                    {/* The row toggles on click; this button does it from the keyboard. */}
+                                                    <button
+                                                        type="button"
+                                                        onClick={(e) => { e.stopPropagation(); toggleExpand(bundle.id); }}
+                                                        aria-expanded={Boolean(bundle.isExpanded)}
+                                                        aria-label={`${bundle.isExpanded ? 'Hide' : 'Show'} details for ${bundle.name || bundle.payload.model_name || 'this run'}`}
+                                                        className="rounded p-1 text-slate-400 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
+                                                    >
+                                                        {bundle.isExpanded ? <ChevronDown size={18} aria-hidden="true" /> : <ChevronRight size={18} aria-hidden="true" />}
+                                                    </button>
                                                 </div>
                                             </div>
 
@@ -3604,7 +3760,7 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                                                 {coalescedErrors.length > 0 && (
                                                                     <div className="p-3 rounded-lg border text-xs bg-red-50 dark:bg-red-900/25 border-red-200 dark:border-red-900/50 text-red-750 dark:text-red-300">
                                                                         <div className="flex items-center justify-between gap-2 mb-1.5">
-                                                                            <h4 className="font-semibold flex items-center gap-1.5 text-red-750 dark:text-red-300"><AlertOctagon size={14} className="shrink-0 text-red-500"/> Errors:</h4>
+                                                                            <h3 className="font-semibold flex items-center gap-1.5 text-red-750 dark:text-red-300"><AlertOctagon size={14} className="shrink-0 text-red-500"/> Errors:</h3>
                                                                             {failedStagesCount > 0 && (
                                                                                 <button
                                                                                     type="button"
@@ -3653,7 +3809,7 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                                                 )}
                                                                 {coalescedWarnings.length > 0 && (
                                                                     <div className="p-3 rounded-lg border text-xs bg-amber-50 dark:bg-amber-900/25 border-amber-200 dark:border-amber-900/50 text-amber-750 dark:text-amber-300">
-                                                                        <h4 className="font-semibold mb-1 flex items-center gap-1.5 text-amber-750 dark:text-amber-300"><AlertTriangle size={14} className="shrink-0 text-amber-500"/> Warnings:</h4>
+                                                                        <h3 className="font-semibold mb-1 flex items-center gap-1.5 text-amber-750 dark:text-amber-300"><AlertTriangle size={14} className="shrink-0 text-amber-500"/> Warnings:</h3>
                                                                         <ul className="list-disc pl-5 space-y-1 text-amber-750 dark:text-amber-300">
                                                                             {coalescedWarnings.map((warnItem, i) => {
                                                                                 if (warnItem.type === 'single') {
@@ -3691,7 +3847,7 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                                             </div>
                                                         );
                                                     })()}
-                                                    <div className="text-[10px] text-slate-500 italic mb-2 px-1 select-none font-semibold">
+                                                    <div className="text-tiny text-slate-500 italic mb-2 px-1 select-none font-semibold">
                                                           * Fields marked with "Inferred" are auto-populated by guessing from configuration files and should be verified (these fields will become editable in the next stage).
                                                       </div>
 
@@ -3709,11 +3865,11 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                                                                       type="text" 
                                                                                       value={bundle.name || bundle.payload?.runLabel || ''} 
                                                                                       onChange={(e) => updateSingleField(bundle.id, 'runLabel', e.target.value)}
-                                                                                      className={`w-full bg-slate-900/20 border rounded-lg pl-3 pr-8 py-1.5 text-slate-200 font-semibold focus:ring-0 focus:outline-none transition-all text-xs ${getFieldClassName('runLabel', false)}`}
-                                                                                      placeholder="My custom run name"
+                                                                                      className={cn('w-full bg-slate-900/20 border rounded-lg pl-3 pr-8 py-1.5 text-slate-200 font-semibold focus:ring-0 focus:outline-none transition-all text-xs', getFieldClassName('runLabel', false))}
+                                                                                      placeholder="e.g. My custom run name"
                                                                                   />
                                                                                   <div className="absolute right-2.5 flex items-center gap-2 pointer-events-none select-none">
-                                                                                      <Pencil size={10} className="text-slate-650 group-focus-within:text-cyan-400 transition-colors" />
+                                                                                      <Pencil size={10} className="text-slate-650 group-focus-within:text-accent-700 transition-colors" />
                                                                                   </div>
                                                                               </div>
                                                                           ) : (
@@ -3788,20 +3944,20 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                                                                   />
                                                                                   <div className="absolute right-2.5 flex items-center gap-2 pointer-events-none select-none">
                                                                                       {bundle.payload.modelNameInferred && (
-                                                                                          <Badge tone="warning" size="xs" className="text-[8px] font-extrabold animate-pulse"
+                                                                                          <Badge tone="warning" size="xs" className="text-tiny font-extrabold animate-pulse"
                                                                                               title="This field was guessed/inferred from metadata/config files. Verify for correctness."
                                                                                           >
                                                                                               Inferred
                                                                                           </Badge>
                                                                                       )}
-                                                                                      <Pencil size={10} className="text-slate-650 group-focus-within:text-cyan-400 transition-colors" />
+                                                                                      <Pencil size={10} className="text-slate-650 group-focus-within:text-accent-700 transition-colors" />
                                                                                   </div>
                                                                               </div>
                                                                           ) : (
                                                                               <div className="flex items-center gap-2 text-xs">
                                                                                   <span className="text-slate-300 font-semibold select-all">{bundle.payload.model_name || <span className="text-red-400 italic font-normal">Missing</span>}</span>
                                                                                   {bundle.payload.modelNameInferred && (
-                                                                                      <Badge tone="warning" size="xs" className="text-[8px] font-extrabold"
+                                                                                      <Badge tone="warning" size="xs" className="text-tiny font-extrabold"
                                                                                           title="Inferred field"
                                                                                       >
                                                                                           Inferred
@@ -3830,20 +3986,20 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                                                                   />
                                                                                   <div className="absolute right-2.5 flex items-center gap-2 pointer-events-none select-none">
                                                                                       {bundle.payload.hardwareInferred && (
-                                                                                          <Badge tone="warning" size="xs" className="text-[8px] font-extrabold animate-pulse"
+                                                                                          <Badge tone="warning" size="xs" className="text-tiny font-extrabold animate-pulse"
                                                                                               title="This field was guessed/inferred from metadata/config files. Verify for correctness."
                                                                                           >
                                                                                               Inferred
                                                                                           </Badge>
                                                                                       )}
-                                                                                      <Pencil size={10} className="text-slate-650 group-focus-within:text-cyan-400 transition-colors" />
+                                                                                      <Pencil size={10} className="text-slate-650 group-focus-within:text-accent-700 transition-colors" />
                                                                                   </div>
                                                                               </div>
                                                                           ) : (
                                                                               <div className="flex items-center gap-2 text-xs">
                                                                                   <span className="text-slate-300 font-semibold select-all">{bundle.payload.hardware?.hardware_name || <span className="text-red-400 italic font-normal">Missing</span>}</span>
                                                                                   {bundle.payload.hardwareInferred && (
-                                                                                      <Badge tone="warning" size="xs" className="text-[8px] font-extrabold"
+                                                                                      <Badge tone="warning" size="xs" className="text-tiny font-extrabold"
                                                                                           title="Inferred field"
                                                                                       >
                                                                                           Inferred
@@ -3874,20 +4030,20 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                                                                   />
                                                                                   <div className="absolute right-2.5 flex items-center gap-2 pointer-events-none select-none">
                                                                                       {bundle.payload.acceleratorCountInferred && (
-                                                                                          <Badge tone="warning" size="xs" className="text-[8px] font-extrabold animate-pulse"
+                                                                                          <Badge tone="warning" size="xs" className="text-tiny font-extrabold animate-pulse"
                                                                                               title="This field was guessed/inferred from metadata/config files. Verify for correctness."
                                                                                           >
                                                                                               Inferred
                                                                                           </Badge>
                                                                                       )}
-                                                                                      <Pencil size={10} className="text-slate-650 group-focus-within:text-cyan-400 transition-colors" />
+                                                                                      <Pencil size={10} className="text-slate-650 group-focus-within:text-accent-700 transition-colors" />
                                                                                   </div>
                                                                               </div>
                                                                           ) : (
                                                                               <div className="flex items-center gap-2 text-xs">
                                                                                   <span className="text-slate-300 font-semibold select-all font-mono">{bundle.payload.hardware?.accelerator_count !== null && bundle.payload.hardware?.accelerator_count !== undefined ? bundle.payload.hardware.accelerator_count : <span className="text-red-400 italic font-normal font-sans">Missing</span>}</span>
                                                                                   {bundle.payload.acceleratorCountInferred && (
-                                                                                      <Badge tone="warning" size="xs" className="text-[8px] font-extrabold"
+                                                                                      <Badge tone="warning" size="xs" className="text-tiny font-extrabold"
                                                                                           title="Inferred field"
                                                                                       >
                                                                                           Inferred
@@ -4050,7 +4206,7 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                                                                   <div className="space-y-2 max-w-xl">
                                                                                       <div className={cn("border border-dashed rounded-lg px-3 py-1.5 flex items-center justify-center gap-2 bg-slate-950/20 transition-all cursor-pointer relative group", fieldErrors['manifests'] ? "border-amber-500/60 hover:border-amber-500/80" : "border-slate-800 hover:border-cyan-500/60")}>
                                                                                           <Upload size={13} className="text-slate-500 group-hover:text-cyan-400 shrink-0" />
-                                                                                          <span className="text-[10px] text-slate-400 font-bold block truncate">Drag or click to attach YAML/JSON configuration</span>
+                                                                                          <span className="text-tiny text-slate-400 font-bold block truncate">Drag or click to attach YAML/JSON configuration</span>
                                                                                           <input 
                                                                                               type="file" 
                                                                                               accept=".yaml,.yml,.json" 
@@ -4172,7 +4328,7 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                                                                   <div className="space-y-2 max-w-xl">
                                                                                       <div className={cn("border border-dashed rounded-lg px-3 py-1.5 flex items-center justify-center gap-2 bg-slate-950/20 transition-all cursor-pointer relative group", fieldErrors['evidence'] ? "border-amber-500/60 hover:border-amber-500/80" : "border-slate-800 hover:border-cyan-500/60")}>
                                                                                           <Upload size={13} className="text-slate-500 group-hover:text-cyan-400 shrink-0" />
-                                                                                          <span className="text-[10px] text-slate-400 font-bold block truncate">Drag or click to attach verification run logs/evidence</span>
+                                                                                          <span className="text-tiny text-slate-400 font-bold block truncate">Drag or click to attach verification run logs/evidence</span>
                                                                                           <input 
                                                                                               type="file" 
                                                                                               accept=".txt,.log,.json,.yaml,.yml" 
@@ -4215,10 +4371,10 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                                     
                                                     {bundle.payload.entries && bundle.payload.entries.length > 0 && (
                                                         <div>
-                                                            <h4 className="font-bold text-slate-300 text-xs uppercase tracking-wider mb-2.5 select-none">Parsed Sub-runs / Stages Validation Checklist ({bundle.payload.entries.length})</h4>
+                                                            <h3 className="font-semibold text-slate-300 text-xs uppercase tracking-wider mb-2.5 select-none">Stage checks ({bundle.payload.entries.length})</h3>
                                                             <div className="overflow-x-auto regular-scrollbar-x border border-slate-900/60 rounded-xl bg-slate-950/20">
                                                                 <table className="w-full text-left text-xs border-collapse">
-                                                                    <thead className="bg-[#0b101c]/45 text-slate-400 border-b border-slate-900/80 uppercase tracking-widest text-[9px]">
+                                                                    <thead className="bg-slate-950/45 text-slate-400 border-b border-slate-900/80 uppercase tracking-wider text-tiny">
                                                                         <tr>
                                                                             <th className="pl-2 pr-0 py-1.5 text-center whitespace-nowrap w-px"></th>
                                                                             <th className="px-1.5 py-1.5 text-center select-none whitespace-nowrap w-px" title="Stages are automatically sequential and do not reflect the original values.">
@@ -4572,18 +4728,17 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                                         </div>
                                                     )}
 
-                                                    {/* Target Dashboards Selection */}
-                                                                                                        {/* Publish Destinations Selection */}
+                                                    {/* Which well-lit path dashboards also show this run. */}
                                                     {wizardStep === 2 && (
                                                         <div className="mt-4 p-4 bg-slate-950/20 border border-slate-900/80 rounded-xl shadow-inner">
-                                                        <h5 className="font-bold text-xs text-slate-300 mb-1 flex items-center gap-1.5 uppercase tracking-wider select-none">
-                                                            Publish Destinations
-                                                        </h5>
-                                                        <p className="text-[10px] text-slate-500 mb-3 leading-normal">
-                                                            Select the dashboards where this benchmark run should be published.
+                                                        <h3 className="font-semibold text-xs text-slate-300 mb-1 flex items-center gap-1.5 uppercase tracking-wider select-none">
+                                                            Also show on
+                                                        </h3>
+                                                        <p className="text-tiny text-slate-500 mb-3 leading-normal">
+                                                            Well-lit path dashboards that should include this run.
                                                         </p>
                                                         <div className="flex flex-wrap gap-4 text-xs font-semibold select-none">
-                                                            <label className="flex items-center gap-2 cursor-pointer bg-slate-950/60 hover:bg-slate-900/60 px-3 py-1.5 rounded-xl border border-slate-900/80 hover:border-cyan-500/35 shadow-md transition-all">
+                                                            <label className="flex items-center gap-2 cursor-pointer bg-slate-950/60 hover:bg-slate-900/60 px-3 py-1.5 rounded-xl border border-slate-900/80 hover:border-accent-600/35 shadow-md transition-all">
                                                                 <Checkbox
                                                                     checked={bundle.targetDashboards?.includes('inference-scheduling') ?? false}
                                                                     onChange={(e) => {
@@ -4609,7 +4764,7 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                                                 />
                                                                 <span className="text-slate-300">Intelligent Routing (Inference Scheduling)</span>
                                                             </label>
-                                                            <label className="flex items-center gap-2 cursor-pointer bg-slate-950/60 hover:bg-slate-900/60 px-3 py-1.5 rounded-xl border border-slate-900/80 hover:border-cyan-500/35 shadow-md transition-all">
+                                                            <label className="flex items-center gap-2 cursor-pointer bg-slate-950/60 hover:bg-slate-900/60 px-3 py-1.5 rounded-xl border border-slate-900/80 hover:border-accent-600/35 shadow-md transition-all">
                                                                 <Checkbox
                                                                     checked={bundle.targetDashboards?.includes('agentic-serving') ?? false}
                                                                     onChange={(e) => {
@@ -4644,11 +4799,11 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                                         {wizardStep === 2 && (
                                                             <div className="bg-slate-100/30 dark:bg-slate-800/10 border border-slate-200/60 dark:border-slate-800 rounded-xl p-4 flex flex-col justify-between shadow-sm self-start text-xs space-y-4 w-full">
                                                             <div>
-                                                                <h4 className="font-bold text-slate-800 dark:text-slate-200 mb-1.5 flex items-center gap-1.5 text-[13px]">
-                                                                    <span>🔍 Benchmark Assistant</span>
-                                                                </h4>
-                                                                <p className="text-[10px] text-slate-500 mb-4 leading-relaxed">
-                                                                    Compare staging metrics and sync metadata tags with matching public runs.
+                                                                <h3 className="font-bold text-slate-800 dark:text-slate-200 mb-1.5 flex items-center gap-1.5 text-sm">
+                                                                    <span>Similar runs</span>
+                                                                </h3>
+                                                                <p className="text-tiny text-slate-500 mb-4 leading-relaxed">
+                                                                    Compare this run with matching {internal ? 'runs in this Prism' : 'public runs'} and copy their labels.
                                                                 </p>
 
                                                                 {(() => {
@@ -4656,7 +4811,7 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                                                     if (similar.length === 0) {
                                                                         return (
                                                                             <div className="text-center py-6 text-slate-400 font-medium italic">
-                                                                                No similar public runs found.
+                                                                                No similar {internal ? '' : 'public '}runs found.
                                                                             </div>
                                                                         );
                                                                     }
@@ -4696,14 +4851,14 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                                                                         <div className="flex justify-between items-start gap-1">
                                                                                             <div className="min-w-0 flex-1">
                                                                                                 <span className="font-bold text-slate-800 dark:text-slate-100 select-all block truncate" title={run.model || run.model_name}>{run.model || run.model_name}</span>
-                                                                                                <span className="text-[10px] text-slate-400 dark:text-slate-500 font-mono block mt-0.5">{run.hardware || 'H100'}</span>
+                                                                                                <span className="text-tiny text-slate-400 dark:text-slate-500 font-mono block mt-0.5">{run.hardware || 'H100'}</span>
                                                                                             </div>
-                                                                                            <Badge tone="neutral" size="xs" className="text-[8px] font-bold scale-90 origin-right shrink-0">
+                                                                                            <Badge tone="neutral" size="xs" className="text-tiny font-bold scale-90 origin-right shrink-0">
                                                                                                 {run.well_lit_path || 'No Path'}
                                                                                             </Badge>
                                                                                         </div>
 
-                                                                                        <div className="flex justify-between items-center text-[10px]">
+                                                                                        <div className="flex justify-between items-center text-tiny">
                                                                                             <div className="text-slate-500">
                                                                                                 Tput: <span className="font-bold text-slate-700 dark:text-slate-300 font-mono">{publicTput.toFixed(1)} tok/s</span>
                                                                                             </div>
@@ -4715,7 +4870,7 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                                                                         </div>
 
                                                                                         <div className="border-t border-slate-100 dark:border-slate-800/80 pt-2 mt-2">
-                                                                                            <span className="text-[9px] text-slate-400 font-mono truncate block" title={run.inference_tool ? `${run.inference_tool} ${run.inference_tool_version || ''}` : 'Unknown serving stack'}>
+                                                                                            <span className="text-tiny text-slate-400 font-mono truncate block" title={run.inference_tool ? `${run.inference_tool} ${run.inference_tool_version || ''}` : 'Unknown serving stack'}>
                                                                                                 Serving Stack: {run.inference_tool ? `${run.inference_tool} ${run.inference_tool_version || ''}` : <span className="text-amber-400 italic font-normal">Missing</span>}
                                                                                             </span>
                                                                                         </div>
@@ -4772,7 +4927,7 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                 className={cn(
                                     'px-5 py-2 text-xs font-bold rounded-xl flex items-center gap-1.5 transition-all cursor-pointer',
                                     stagedFiles.filter(f => !f.isSkipped).length > 0
-                                    ? 'bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white shadow-md'
+                                    ? 'bg-gradient-to-r from-accent-400 to-blue-600 hover:from-accent-600 hover:to-blue-500 text-white shadow-md'
                                     : 'bg-slate-900/40 text-slate-500 border border-slate-900/50 cursor-not-allowed'
                                 )}
                             >
@@ -4783,7 +4938,7 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                         {wizardStep === 2 && (
                             <div className="flex items-center gap-2">
                                 {uploadIntent !== 'stage-locally' && validCount === 0 && (
-                                    <span className="text-[10px] text-amber-500 font-semibold max-w-[200px] text-right animate-pulse mr-2">
+                                    <span className="text-tiny text-amber-500 font-semibold max-w-[200px] text-right animate-pulse mr-2">
                                         At least one valid run is required to proceed.
                                     </span>
                                 )}
@@ -4796,11 +4951,11 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                         className={cn(
                                             'px-5 py-2 text-xs font-bold rounded-xl flex items-center gap-1.5 transition-all cursor-pointer border',
                                             validCount > 0 && !stagedFiles.some(f => !f.isSkipped && f.validation.errors.length > 0)
-                                            ? 'bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white border-transparent shadow-md'
+                                            ? 'bg-gradient-to-r from-accent-400 to-blue-600 hover:from-accent-600 hover:to-blue-500 text-white border-transparent shadow-md'
                                             : 'bg-slate-900/40 text-slate-500 border-slate-900/50 cursor-not-allowed'
                                         )}
                                     >
-                                        Proceed to Staging
+                                        Save to My work
                                         <ArrowRight size={14} />
                                     </button>
                                 ) : (
@@ -4855,7 +5010,7 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                         className={cn(
                                             'px-5 py-2 text-xs font-bold rounded-xl flex items-center gap-1.5 transition-all cursor-pointer',
                                             canProceedStep3
-                                            ? 'bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white shadow-md'
+                                            ? 'bg-gradient-to-r from-accent-400 to-blue-600 hover:from-accent-600 hover:to-blue-500 text-white shadow-md'
                                             : 'bg-slate-900/40 text-slate-500 border border-slate-900/50 cursor-not-allowed'
                                         )}
                                     >
@@ -4870,20 +5025,21 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                             return (
                                 <div className="flex items-center gap-3">
                                     {user?.permission === 'none' && !isPlaygroundMode && (
-                                        <span className="text-[10px] text-amber-500 font-semibold max-w-[240px] text-right">
+                                        <span className="text-tiny text-amber-500 font-semibold max-w-[240px] text-right">
                                             You are not in the Results Store closed-beta. Check back later once the feature is released.
                                         </span>
                                     )}
                                     <button 
                                         onClick={() => handleSubmit(targetVisibility)}
                                         disabled={isSubmitBlocked}
-                                        className={`px-5 py-2 text-xs font-bold rounded-xl flex items-center gap-1.5 transition-all ${
+                                        className={cn(
+                                            'px-5 py-2 text-xs font-bold rounded-xl flex items-center gap-1.5 transition-all',
                                             isSubmitBlocked
                                             ? 'bg-slate-900/40 text-slate-500 border border-slate-900/50 cursor-not-allowed opacity-50 shadow-none'
                                             : targetVisibility === 'unlisted'
-                                            ? 'bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white shadow-md hover:shadow-cyan-500/10 cursor-pointer border border-cyan-500/20'
+                                            ? 'bg-gradient-to-r from-accent-400 to-blue-600 hover:from-accent-600 hover:to-blue-500 text-white shadow-md hover:shadow-accent-600/10 cursor-pointer border border-accent-600/20'
                                             : 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white shadow-md hover:shadow-emerald-500/10 cursor-pointer border border-emerald-500/20'
-                                        }`}
+                                        )}
                                     >
                                         {isSubmitting ? (
                                             <Spinner size="xs" className="text-white dark:text-white" />
@@ -4892,7 +5048,7 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                                         ) : (
                                             <Check size={14} />
                                         )}
-                                        {targetVisibility === 'unlisted' ? 'Save as Unlisted' : 'Submit for Public Review'}
+                                        {targetVisibility === 'unlisted' ? 'Save as unlisted' : 'Submit for review'}
                                     </button>
                                 </div>
                             );
@@ -4925,7 +5081,6 @@ export default function UploadValidationPage({ onNavigateBack, onNavigate, dashb
                     title={previewModalState.title}
                     subtitle={`File: ${previewModalState.filename}`}
                     size="xl"
-                    containerClassName="pl-20 md:pl-28"
                     footer={
                         <Button
                             variant="secondary"

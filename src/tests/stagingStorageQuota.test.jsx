@@ -129,7 +129,7 @@ const stageReports = async (count) => {
     const input = document.querySelector('input[type="file"][accept]');
     fireEvent.change(input, { target: { files } });
     fireEvent.click(await screen.findByRole('button', { name: /^Next/ }));
-    fireEvent.click(await screen.findByRole('button', { name: /Proceed to Staging/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Save to My work|Proceed to Staging/i }));
 };
 
 const mockDashboardData = (overrides = {}) => ({
@@ -195,7 +195,7 @@ describe('staging BR v0.2 reports past the localStorage quota', () => {
             await waitFor(() => expect(onNavigate).toHaveBeenCalledWith('results-store'));
             expect(dashboardData.handleValidatedUpload).toHaveBeenCalledTimes(1);
             expect(dashboardData.handleValidatedUpload.mock.calls[0][0]).toHaveLength(6);
-            expect(dashboardData.addToast).toHaveBeenCalledWith('Successfully staged 6 runs locally.', 'success');
+            expect(dashboardData.addToast).toHaveBeenCalledWith(expect.stringMatching(/Saved 6 runs in this browser/i), 'success');
             // A stale bundle must not be resumed in place of the runs just staged.
             expect(storage.getItem('prism_active_staged_bundles')).toBeNull();
         });

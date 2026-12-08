@@ -16,7 +16,9 @@ import { Request, Response } from 'express';
 import { validateGitHubToken } from '../../oauth.ts';
 import { isPlaygroundMode } from '../../iam.ts';
 import { readResultMetadata, readResultPayload, writeResult, deleteResult } from '../gcs.ts';
-import { storageErrorStatus } from '../backend.ts';
+import { getResultsStoreBucket } from '../../buckets.js';
+import { isS3ResultsStore } from '../backend.ts';
+import { storageFailure } from '../errors.ts';
 
 export interface DeleteResultsResponse {
     success: boolean;
@@ -137,9 +139,11 @@ export async function deleteResultsHandler(
             });
         }
     } catch (error: unknown) {
-        console.error('[Results Delete API Error]', error);
-        const msg = error instanceof Error ? error.message : String(error);
-        return res.status(storageErrorStatus(error, 500)).json({ error: 'Failed to process benchmark deletion', details: msg });
+        const bucket = isS3ResultsStore() ? (process.env.RESULTS_STORE_BUCKET || 's3') : getResultsStoreBucket();
+        const failure = storageFailure(error, { bucket, action: 'delete', fallbackMessage: 'Failed to process benchmark deletion' });
+        if (failure.status === 403) console.warn('[Results Delete API]', failure.body.error);
+        else console.error('[Results Delete API Error]', error);
+        return res.status(failure.status).json(failure.body);
     }
 }
 

@@ -18,7 +18,7 @@ import {
     ChartContainer, EmptyState, ToggleGroup, TimeSeriesLineChart, seriesColor, MAX_SERIES,
     CHART_SERIES_OTHER,
 } from '../ui';
-import { getEntryLabel } from '../../utils/runLabel';
+import { getEntryLabel, getCustomLabelRunId } from '../../utils/runLabel';
 import { buildStageSuffix } from '../../utils/dashboardHelpers';
 import { resolveUnitFamily } from '../../utils/benchmarkReportV02Parser';
 
@@ -95,12 +95,16 @@ export function ObservabilityTimeSeriesPanel({
         : undefined;
     const toggleMetric = useCallback((key) => {
         setMetricKeys(prev => {
-            const next = new Set(prev);
-            if (next.has(key)) next.delete(key);
-            else next.add(key);
+            const base = prev.size > 0 ? prev : new Set(metricOptions[0] ? [metricOptions[0].value] : []);
+            const next = new Set(base);
+            if (next.has(key)) {
+                if (next.size > 1) next.delete(key);
+            } else {
+                next.add(key);
+            }
             return next;
         });
-    }, []);
+    }, [metricOptions]);
 
     // getBenchmarkKey collapses a sweep's stages onto one key by design, so the
     // stage and metric have to join the id or distinct lines share an identity.
@@ -159,7 +163,8 @@ export function ObservabilityTimeSeriesPanel({
                 // Must match the label the run is selected under in the benchmark
                 // picker -- the bare model name repeats across sweeps of the same
                 // model and doesn't say which run this panel is.
-                const runTitle = brv02CustomLabels?.[key.replace(/^brv02:/, '')] || getEntryLabel(d);
+                const customId = getCustomLabelRunId(d) || key.replace(/^brv02:/, '');
+                const runTitle = brv02CustomLabels?.[customId] || getEntryLabel(d);
                 const comps = entry.components || [];
                 const multiPod = comps.length > 1;
                 // The panel already shows the run title, so the legend carries only
@@ -262,7 +267,7 @@ export function ObservabilityTimeSeriesPanel({
             )}
 
             {unitsConflict && (
-                <div className="flex items-start gap-2 mb-3 text-xs text-amber-700 dark:text-amber-500">
+                <div className="flex items-start gap-2 mb-3 text-xs text-amber-700">
                     <AlertTriangle className="w-4 h-4 shrink-0 mt-px" aria-hidden="true" />
                     <span>
                         The selected metrics are reported in different units. Values are

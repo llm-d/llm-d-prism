@@ -36,6 +36,7 @@ import {
     saveBrv02RunsSync
 } from '../utils/stagedBundlesStore';
 import { loadResultsStoreRuns, revalidateResultsStoreRuns, getResultsStoreSourceKey, parseResultsBundle, RESULTS_STORE_SOURCE_KEY } from '../utils/resultsStoreLoader';
+import { documentTitleFor, readBrand, readSiteName } from '../config/site.js';
 
 /** How long a Results Store load waits for the GitHub session check before going ahead. */
 const AUTH_WAIT_MS = 5000;
@@ -53,7 +54,12 @@ const getPrefixForBucket = (entry) => {
     return '';
 };
 
-export const useDashboardData = (initialState, dashboardState) => {
+// `active` says whether the view showing needs the store's data (the Results
+// store, Benchmark browser, the upload wizard). While it's false, saved
+// sources aren't restored and submissions aren't loaded (a signed-in admin
+// still gets them, for the header's review pill), so Home and the Leaderboard
+// send no results calls. Both start the first time it turns true.
+export const useDashboardData = (initialState, dashboardState, { active = true } = {}) => {
     const { setSelectedBenchmarks } = dashboardState;
     const { accessToken, user, isPlaygroundMode, isLoading: authLoading } = useGitHubAuth();
     const pendingRequests = useRef(new Map());
@@ -258,7 +264,6 @@ export const useDashboardData = (initialState, dashboardState) => {
         }
         return new Set(['local', 'llm-d-results:google_drive', 'llmd_drive']);
     });
-
     useEffect(() => {
         try {
             localStorage.setItem('prism_selected_sources', JSON.stringify(Array.from(selectedSources)));
@@ -278,6 +283,17 @@ export const useDashboardData = (initialState, dashboardState) => {
             console.warn("Failed to save selected sources to local storage", e);
         }
     }, [selectedSources]);
+
+    // Sources an admin switched off in Results store → Sources → "Show in
+    // Browse". Kept apart from selectedSources, which every sync re-fills with
+    // each source it loads (that would undo the choice), and saved with the
+    // registered sources so it survives a reload. Only the Results store reads it.
+    const [hiddenSources, setHiddenSources] = useState(() => {
+        try {
+            const saved = JSON.parse(localStorage.getItem('prism_saved_sources') || '{}');
+            return new Set(Array.isArray(saved.hiddenSources) ? saved.hiddenSources : []);
+        } catch { return new Set(); }
+    });
     const [bucketConfigs, setBucketConfigs] = useState(() => {
         try {
             const saved = JSON.parse(localStorage.getItem('prism_saved_sources') || '{}');
@@ -350,6 +366,10 @@ export const useDashboardData = (initialState, dashboardState) => {
 
     const API_KEY = window.env?.GOOGLE_API_KEY || import.meta.env.VITE_GOOGLE_API_KEY || import.meta.env.REACT_APP_GOOGLE_API_KEY || '';
 
+    // The server's default buckets (from /api/config), by canonical name. They
+    // arrive from the server on every load, so they're never saved as sources.
+    const serverBuckets = useRef(new Set());
+
     useEffect(() => {
         if (!isRestored.current) return;
         const cleanBuckets = dedupeBucketConfigs(bucketConfigs);
@@ -358,16 +378,17 @@ export const useDashboardData = (initialState, dashboardState) => {
 
     useEffect(() => {
         if (!isRestored.current) return;
-        const cleanBuckets = dedupeBucketConfigs(bucketConfigs);
+        const cleanBuckets = dedupeBucketConfigs(bucketConfigs).filter((b) => !serverBuckets.current.has(getCanonicalBucketName(b)));
         const cleanAws = dedupeBucketConfigs(awsBucketConfigs);
         const toSave = {
             buckets: cleanBuckets,
             awsBuckets: cleanAws,
             giqProjects: apiConfigs.map(c => typeof c === 'string' ? c : c.projectId),
-            qualityScoresEnabled: selectedSources.has('quality_scores')
+            qualityScoresEnabled: selectedSources.has('quality_scores'),
+            hiddenSources: [...hiddenSources]
         };
         localStorage.setItem('prism_saved_sources', JSON.stringify(toSave));
-    }, [bucketConfigs, awsBucketConfigs, apiConfigs, selectedSources]);
+    }, [bucketConfigs, awsBucketConfigs, apiConfigs, selectedSources, hiddenSources]);
 
     const removeToast = useCallback((id) => {
         setToasts(prev => prev.filter(t => t.id !== id));
@@ -380,6 +401,7 @@ export const useDashboardData = (initialState, dashboardState) => {
             return [...filtered, { id, message, type }];
         });
         setTimeout(() => removeToast(id), 8000); // 8 Seconds
+        return id;
     }, [removeToast]);
 
     // Declared after addToast so it can warn: staged runs that overflow both
@@ -443,7 +465,9 @@ export const useDashboardData = (initialState, dashboardState) => {
 
                 if (siteName) {
                     setSiteName(siteName);
-                    document.title = `Prism ${siteName}`;
+                    // Same rule as src/config/site.js, so the tab never flips
+                    // between two titles once the config arrives.
+                    document.title = documentTitleFor({ brand: readBrand(), siteName: readSiteName() || siteName });
                 }
 
                 if (contactUrl) {
@@ -474,6 +498,7 @@ export const useDashboardData = (initialState, dashboardState) => {
                 }
 
                 if (buckets && buckets.length > 0) {
+                    buckets.forEach((b) => serverBuckets.current.add(getCanonicalBucketName(b)));
                     setBucketConfigs(prev => dedupeBucketConfigs([...prev, ...buckets]));
                     // Auto-select these default buckets
                     setSelectedSources(prev => {
@@ -567,7 +592,13 @@ export const useDashboardData = (initialState, dashboardState) => {
     };
 
     // --- Extracted Block ---
+    // Saved sources are fetched the first time a view that shows them opens
+    // (`active`), once. With nothing saved, saving can start right away.
+    const restoreStarted = useRef(false);
     useEffect(() => {
+        if (restoreStarted.current) return;
+        if (isRestoringConnections && !active) return;
+        restoreStarted.current = true;
         const restoreConnections = async () => {
             const savedJson = localStorage.getItem('prism_saved_sources');
             isRestored.current = true; // Safe to allow saves now
@@ -804,6 +835,8 @@ export const useDashboardData = (initialState, dashboardState) => {
                                     alias: effectiveAlias,
                                     rawResponse: r.rawResponse,
                                     loading: false,
+                                    error: null,
+                                    lastSyncedAt: r.profile?.loadedAt || new Date().toISOString(),
                                     type: r.type,
                                     bucketName: r.id
                                 };
@@ -813,6 +846,8 @@ export const useDashboardData = (initialState, dashboardState) => {
                                     alias: effectiveAlias,
                                     rawResponse: r.rawResponse,
                                     loading: false,
+                                    error: null,
+                                    lastSyncedAt: r.profile?.loadedAt || new Date().toISOString(),
                                     type: r.type,
                                     bucketName: r.id
                                 });
@@ -875,7 +910,8 @@ export const useDashboardData = (initialState, dashboardState) => {
         } else {
             isRestored.current = true;
         }
-    }, []);
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, when a data view first opens
+    }, [active]);
 
     // --- Extracted Block ---
     useEffect(() => {
@@ -1196,6 +1232,15 @@ export const useDashboardData = (initialState, dashboardState) => {
         }
     };
 
+    // Forget a removed source's Show in Browse choice, so registering it again
+    // starts out shown instead of silently hidden.
+    const forgetHidden = (sourceKey) => setHiddenSources(prev => {
+        if (!prev.has(sourceKey)) return prev;
+        const next = new Set(prev);
+        next.delete(sourceKey);
+        return next;
+    });
+
     const removeGCSBucket = (bucketName) => {
         const cleanTarget = getCanonicalBucketName(bucketName);
         const newConfigs = bucketConfigs.filter(b => getCanonicalBucketName(b) !== cleanTarget);
@@ -1205,6 +1250,7 @@ export const useDashboardData = (initialState, dashboardState) => {
         const newSources = new Set(selectedSources);
         newSources.delete(sourceKey);
         setSelectedSources(newSources);
+        forgetHidden(sourceKey);
         setAvailableSources(prev => {
             const n = new Set(prev);
             n.delete(sourceKey);
@@ -1224,6 +1270,7 @@ export const useDashboardData = (initialState, dashboardState) => {
         const newSources = new Set(selectedSources);
         newSources.delete(sourceKey);
         setSelectedSources(newSources);
+        forgetHidden(sourceKey);
         setAvailableSources(prev => {
             const n = new Set(prev);
             n.delete(sourceKey);
@@ -1243,6 +1290,7 @@ export const useDashboardData = (initialState, dashboardState) => {
         const newSources = new Set(selectedSources);
         newSources.delete(sourceKey);
         setSelectedSources(newSources);
+        forgetHidden(sourceKey);
         setAvailableSources(prev => {
             const n = new Set(prev);
             n.delete(sourceKey);
@@ -1277,7 +1325,6 @@ export const useDashboardData = (initialState, dashboardState) => {
             // Note: llm-d-benchmarks.json is now loaded via fetchArchivedData as part of the LLM-D Results Store integration.
 
             if (results.length === 0) {
-                console.warn("No local data found (checked /data.json and /data/llm-d-benchmarks.json)");
                 return [];
             }
 
@@ -1634,6 +1681,8 @@ export const useDashboardData = (initialState, dashboardState) => {
         setLoadingTasks(prev => keepStoreTask(prev, initialTasks));
 
         const failedSources = [];
+        // What Sync now reports back: each source that synced or failed, and why.
+        const syncReport = { synced: [], failed: [] };
 
         try {
             // 1. Fetch Local Data
@@ -1686,6 +1735,7 @@ export const useDashboardData = (initialState, dashboardState) => {
                 }
             } catch (e) {
                 console.warn("Failed to load archived data", e);
+                syncReport.failed.push({ key: 'llm-d-results:google_drive', name: 'Drive archive', error: e.message || 'Failed to load' });
             }
 
 
@@ -1713,6 +1763,9 @@ export const useDashboardData = (initialState, dashboardState) => {
                     if (res.profile.error) {
                         failedSources.push(res.bucketName);
                     }
+                    const reportName = (typeof res.config === 'object' && res.config?.alias) || res.bucketName;
+                    if (res.profile.error) syncReport.failed.push({ key: `gcs:${res.bucketName}`, name: reportName, error: res.profile.error });
+                    else syncReport.synced.push({ key: `gcs:${res.bucketName}`, name: reportName });
 
                     const normalizedEntries = (res.entries || []).map(e => {
                         const hw = normalizeHardware(e.hardware);
@@ -1767,6 +1820,8 @@ export const useDashboardData = (initialState, dashboardState) => {
                     if (apiData.profile.error) {
                         failedSources.push(`GIQ:${projectId}`);
                     }
+                    if (apiData.profile.error || apiData.entries.length === 0) syncReport.failed.push({ key: `giq:${projectId}`, name: `GIQ ${projectId}`, error: apiData.profile.error || 'No data found' });
+                    else syncReport.synced.push({ key: `giq:${projectId}`, name: `GIQ ${projectId}` });
 
                     apiProfiles.push({
                         bucketName: projectId,
@@ -1791,6 +1846,7 @@ export const useDashboardData = (initialState, dashboardState) => {
                 } catch (e) {
                     console.warn(`Failed to fetch for project ${projectId}`, e);
                     failedSources.push(`GIQ:${projectId}`);
+                    syncReport.failed.push({ key: `giq:${projectId}`, name: `GIQ ${projectId}`, error: e.message || 'Failed to connect' });
                     apiProfiles.push({
                         bucketName: projectId,
                         files: [],
@@ -1853,10 +1909,12 @@ export const useDashboardData = (initialState, dashboardState) => {
                 const updated = [...prev];
                 [...newProfiles, ...apiProfiles].forEach(newProf => {
                     const idx = updated.findIndex(p => p.bucketName === newProf.bucketName && p.type === newProf.type);
+                    // loadedAt is stamped on failures too; only a clean load counts as a sync.
+                    const lastSyncedAt = newProf.error ? (idx !== -1 ? updated[idx].lastSyncedAt : undefined) : newProf.loadedAt;
                     if (idx !== -1) {
-                        updated[idx] = { ...updated[idx], ...newProf };
+                        updated[idx] = { ...updated[idx], ...newProf, lastSyncedAt };
                     } else {
-                        updated.push(newProf);
+                        updated.push({ ...newProf, lastSyncedAt });
                     }
                 });
                 return updated;
@@ -1883,9 +1941,11 @@ export const useDashboardData = (initialState, dashboardState) => {
             if (failedSources.length > 0) {
                 setGcsError(`Connection issue with: ${failedSources.join(', ')}`);
             }
+            return syncReport;
         } catch (e) {
             console.error("loadAllData Error:", e);
             setGcsError(`Load failed: ${e.message}`);
+            return { ...syncReport, failed: [...syncReport.failed, { key: null, name: 'Sync', error: e.message }] };
         } finally {
             setLoading(false);
             setGcsLoading(false);
@@ -2089,7 +2149,7 @@ export const useDashboardData = (initialState, dashboardState) => {
                     return newSet;
                 });
                 setAvailableSources(prev => {
-                    const newSet = newSet(prev);
+                    const newSet = new Set(prev);
                     newSourceKeys.forEach(k => newSet.add(k));
                     return newSet;
                 });
@@ -2624,6 +2684,9 @@ export const useDashboardData = (initialState, dashboardState) => {
 
     const [submissions, setSubmissions] = useState([]);
     const [isLoadingSubmissions, setIsLoadingSubmissions] = useState(false);
+    // Why the results service didn't answer ({ status, message }), or null.
+    // Views that list server submissions say so instead of showing an empty list.
+    const [submissionsError, setSubmissionsError] = useState(null);
 
     const mapStateToStatus = useCallback((state) => {
         return state;
@@ -2637,14 +2700,34 @@ export const useDashboardData = (initialState, dashboardState) => {
                 headers['X-Prism-Github-Token'] = accessToken;
             }
 
-            // Fetch user's own submissions as well as global unlisted submissions
-            const [resOwn, resUnlisted] = await Promise.all([
-                fetch('/api/results?own=true&limit=50', { headers }).catch(() => null),
-                fetch('/api/results?status=unlisted&limit=50', { headers }).catch(() => null)
+            // The user's own submissions (only when someone is signed in: the
+            // server can't tell whose they are otherwise) and global unlisted ones.
+            const list = async (query) => {
+                try {
+                    const res = await fetch(`/api/results?${query}`, { headers });
+                    if (res.ok) return { items: (await res.json()).items || [] };
+                    let message = '';
+                    try {
+                        const text = (await res.text()).trim();
+                        try {
+                            message = String(JSON.parse(text)?.error || '');
+                        } catch {
+                            // A short plain-text reason, not an HTML error page.
+                            message = text.length <= 200 && !text.startsWith('<') ? text : '';
+                        }
+                    } catch {
+                        // No body to read.
+                    }
+                    return { items: [], error: { status: res.status, message } };
+                } catch {
+                    return { items: [], error: { status: 0, message: '' } };
+                }
+            };
+            const [ownData, unlistedData] = await Promise.all([
+                accessToken ? list('own=true&limit=50') : Promise.resolve({ items: [] }),
+                list('status=unlisted&limit=50'),
             ]);
-
-            const ownData = resOwn && resOwn.ok ? await resOwn.json() : { items: [] };
-            const unlistedData = resUnlisted && resUnlisted.ok ? await resUnlisted.json() : { items: [] };
+            setSubmissionsError(ownData.error || unlistedData.error || null);
 
             const itemsMap = new Map();
             (ownData.items || []).forEach(item => itemsMap.set(item.runId, item));
@@ -2772,7 +2855,14 @@ export const useDashboardData = (initialState, dashboardState) => {
         }
     }, [accessToken, brv02Runs, addToast, mapStateToStatus, configLoaded]);
 
-    const updateSubmissionStatus = useCallback(async (runId, status, feedback = '') => {
+    // Resolves true only once the server has confirmed the change, false
+    // otherwise, so callers show success after a 2xx and nothing else. It never
+    // throws (ManageBenchmarks and the classic view call it bare) and always
+    // toasts failures itself. `options.quiet` skips the generic success toast
+    // for callers that say something more specific; the 4th argument is
+    // otherwise unused (some callers pass extra strings, hence the type check).
+    const updateSubmissionStatus = useCallback(async (runId, status, feedback = '', options = {}) => {
+        const quiet = options !== null && typeof options === 'object' && options.quiet === true;
         setIsLoadingSubmissions(true);
         try {
             const reviewer = user?.username || 'user'; // simple local fallback
@@ -2796,25 +2886,26 @@ export const useDashboardData = (initialState, dashboardState) => {
             });
             if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
             const data = await res.json();
-            if (data.success) {
-                if (addToast) {
-                    const friendlyStatus = 
-                        status === 'submitted_pending_processing' ? 'submitted' :
-                        status === 'submitted_pending_review' ? 'submitted for review' :
-                        status === 'public' ? 'published' : status;
-                    addToast(`Run has been ${friendlyStatus} successfully.`, 'success');
-                }
-                await CacheManager.clearAll();
-                await loadSubmissions();
-                if (loadAllData) {
-                    await loadAllData(null, true);
-                }
+            if (!data.success) throw new Error(data.error || 'the server didn’t confirm the change');
+            if (addToast && !quiet) {
+                const friendlyStatus = 
+                    status === 'submitted_pending_processing' ? 'submitted' :
+                    status === 'submitted_pending_review' ? 'submitted for review' :
+                    status === 'public' ? 'published' : status;
+                addToast(`Run has been ${friendlyStatus} successfully.`, 'success');
             }
+            await CacheManager.clearAll();
+            await loadSubmissions();
+            if (loadAllData) {
+                await loadAllData(null, true);
+            }
+            return true;
         } catch (err) {
             console.error('[Status Update Error]', err);
             if (addToast) {
                 addToast(`Failed to update status for run ${runId}: ${err.message}`, 'error');
             }
+            return false;
         } finally {
             setIsLoadingSubmissions(false);
         }
@@ -2962,9 +3053,12 @@ export const useDashboardData = (initialState, dashboardState) => {
         return complete;
     }, []);
 
+    // Data views need submissions; elsewhere only a signed-in admin does (the
+    // header's review pill), so anonymous visitors make no results calls there.
+    const submissionsWanted = active || user?.permission === 'admin';
     useEffect(() => {
-        loadSubmissions();
-    }, [loadSubmissions]);
+        if (submissionsWanted) loadSubmissions();
+    }, [loadSubmissions, submissionsWanted]);
 
     return {
         data, setData, injectDynamicEntries,
@@ -2988,6 +3082,7 @@ export const useDashboardData = (initialState, dashboardState) => {
         qualityMetrics, setQualityMetrics,
         availableSources, setAvailableSources,
         selectedSources, setSelectedSources,
+        hiddenSources, setHiddenSources,
         bucketConfigs, setBucketConfigs,
         apiConfigs, setApiConfigs,
         gcsProfiles, setGcsProfiles,
@@ -3021,6 +3116,6 @@ export const useDashboardData = (initialState, dashboardState) => {
         brv02CustomLabels, setBrv02CustomLabels,
         brv02BaselineRunId, setBrv02BaselineRunId,
         brv02SelectedStages, setBrv02SelectedStages,
-        submissions, isLoadingSubmissions, loadSubmissions, updateSubmissionStatus, bulkUpdateSubmissionStatus, deleteSubmission, submissionsMap
+        submissions, isLoadingSubmissions, loadSubmissions, updateSubmissionStatus, bulkUpdateSubmissionStatus, deleteSubmission, submissionsMap, submissionsError
     };
 };

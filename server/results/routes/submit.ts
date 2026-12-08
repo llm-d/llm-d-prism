@@ -17,7 +17,9 @@ import crypto from 'crypto';
 import { validateGitHubToken } from '../../oauth.ts';
 import { isPlaygroundMode } from '../../iam.ts';
 import { writeResult, deleteResult } from '../gcs.ts';
-import { storageErrorStatus } from '../backend.ts';
+import { getResultsStoreBucket } from '../../buckets.js';
+import { isS3ResultsStore } from '../backend.ts';
+import { storageFailure } from '../errors.ts';
 import { processSubmission } from '../processing.ts';
 import { PrismSubmissionState, PrismResultPayload } from '../api.ts';
 import { normalizeReportUnits, normalizeReviewers } from '../../../src/utils/benchmarkReportV02Parser.js';
@@ -193,6 +195,13 @@ export async function submitResultsHandler(
                 console.error('[Results Submit API Cleanup Error]', cleanupErr);
             });
         }
-        res.status(storageErrorStatus(error, 502)).json({ error: 'Failed to submit or process result in storage backend', details: error instanceof Error ? error.message : String(error) });
+        const bucket = isS3ResultsStore() ? (process.env.RESULTS_STORE_BUCKET || 's3') : getResultsStoreBucket();
+        const failure = storageFailure(error, {
+            bucket,
+            action: 'write',
+            fallbackMessage: 'Failed to submit or process result in storage backend',
+            fallbackStatus: 502,
+        });
+        res.status(failure.status).json(failure.body);
     }
 }
