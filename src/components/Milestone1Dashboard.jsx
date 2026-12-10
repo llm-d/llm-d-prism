@@ -205,10 +205,14 @@ const Milestone1Dashboard = ({ onNavigateBack, onNavigate, onToggleMobileNav, da
                 if (r.stage === 0) return; // Skip stage 0
                 const q = parseFloat(r.qps.toFixed(2));
                 if (!grouped[q]) {
-                    grouped[q] = { qps: q, stage: r.stage };
+                    grouped[q] = { qps: q, stage: r.stage, topology: r.topology || null };
+                } else if (!grouped[q].topology && r.topology) {
+                    grouped[q].topology = r.topology;
                 }
                 const prefix = r.scenario === 'k8s-service-baseline' ? 'baseline' : 'router';
                 grouped[q][`${prefix}_output_token_rate`] = parseFloat(r.output_token_rate.toFixed(2));
+                if (r.concurrency != null) grouped[q][`${prefix}_concurrency`] = r.concurrency;
+                if (r.estimatedConcurrency != null) grouped[q][`${prefix}_estimated_concurrency`] = r.estimatedConcurrency;
                 grouped[q][`${prefix}_ttft_p50`] = parseFloat(r.ttft.p50.toFixed(2));
                 grouped[q][`${prefix}_ttft_p90`] = parseFloat(r.ttft.p90.toFixed(2));
                 grouped[q][`${prefix}_ttft_p99`] = parseFloat(r.ttft.p99.toFixed(2));
@@ -588,8 +592,8 @@ const Milestone1Dashboard = ({ onNavigateBack, onNavigate, onToggleMobileNav, da
                 </div>
 
                 <div className="flex flex-col gap-6 w-full">
-                    <IntelligentRoutingChart data={additionalChartData} initialXAxis="ntpot" />
-                    <IntelligentRoutingChart data={additionalChartData} initialXAxis="ttft" initialLogScale={true} />
+                    <IntelligentRoutingChart data={additionalChartData} metadata={{ replicas: 8, tp: 2 }} initialXAxis="ntpot" />
+                    <IntelligentRoutingChart data={additionalChartData} metadata={{ replicas: 8, tp: 2 }} initialXAxis="ttft" initialLogScale={true} />
                 </div>
 
                 {/* Summary Metrics Table */}
@@ -643,7 +647,7 @@ const Milestone1Dashboard = ({ onNavigateBack, onNavigate, onToggleMobileNav, da
                                             <SeriesLineSwatch
                                                 shape={SCENARIO_SHAPES.baseline}
                                                 color={SCENARIO_COLORS.baseline}
-                                                lineStyle={selectedPercentile === 'P90' ? 'dashed' : selectedPercentile === 'P99' ? 'dotted' : 'solid'}
+                                                lineStyle={selectedPercentile === 'P50' ? 'dashed' : selectedPercentile === 'P99' ? 'dotted' : 'solid'}
                                             />
                                             <span>Standard Kubernetes ({selectedPercentile})</span>
                                         </span>
@@ -653,7 +657,7 @@ const Milestone1Dashboard = ({ onNavigateBack, onNavigate, onToggleMobileNav, da
                                             <SeriesLineSwatch
                                                 shape={SCENARIO_SHAPES.router}
                                                 color={SCENARIO_COLORS.router}
-                                                lineStyle={selectedPercentile === 'P90' ? 'dashed' : selectedPercentile === 'P99' ? 'dotted' : 'solid'}
+                                                lineStyle={selectedPercentile === 'P50' ? 'dashed' : selectedPercentile === 'P99' ? 'dotted' : 'solid'}
                                             />
                                             <span>Approx. prefix aware routing ({selectedPercentile})</span>
                                         </span>

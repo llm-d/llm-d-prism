@@ -16,7 +16,7 @@
 // baseline ranking, check fix labels and the small formatters.
 // Run: npx tsx src/components/ResultsStore/catalog.test.js
 import assert from 'node:assert';
-import { LOADED_AT, buildRuns, fmtFailPct, fmtOnDay, hardwareName, loadChecks, rankBaselines, sameSetup, stripPodCount } from './catalog.js';
+import { LOADED_AT, buildRuns, fmtFailPct, fmtOnDay, hardwareName, loadChecks, rankBaselines, sameSetup, seriesPoints, stripPodCount, topologyOf } from './catalog.js';
 import { describe, it } from 'vitest';
 
 describe('catalog.test.js', () => {
@@ -135,6 +135,62 @@ describe('catalog.test.js', () => {
         assert.strictEqual(fmtFailPct(0), '0.0%');
         assert.strictEqual(fmtFailPct(5.2), '5.2%');
         assert.strictEqual(fmtFailPct(null), '—');
+
+        // Deployment topology propagation into runs, points, and plotted seriesPoints
+        // (covers both BRv0.2 stacks with custom labels and legacy archive entries).
+        {
+            const pdEntry = {
+                ...entry({ runId: 'pd-labeled-0001', isl: 1000, osl: 1000, conc: 32, output: 2400 }),
+                metrics: { output_tput: 2400, ttft: { p50: 180, mean: 200 } },
+                rawReport: {
+                    scenario: {
+                        stack: [
+                            {
+                                metadata: { label: 'llm-d-pd-custom-label' },
+                                standardized: { kind: 'inference_engine', role: 'prefill', replicas: 2, accelerator: { count: 4, parallelism: { tp: 4 } } },
+                            },
+                            {
+                                metadata: { label: 'llm-d-pd-custom-label' },
+                                standardized: { kind: 'inference_engine', role: 'decode', replicas: 1, accelerator: { count: 8, parallelism: { tp: 8 } } },
+                            },
+                        ],
+                    },
+                },
+            };
+            const archivePd = {
+                ...entry({ runId: 'archive-pd-0001', isl: 1000, osl: 1000, conc: 16, output: 1900 }),
+                architecture: 'disaggregated',
+                pd_ratio: '1:3',
+                configuration: '4: 1P-TP4 3D-TP4',
+                metrics: { output_tput: 1900, ttft: { p50: 210, mean: 220 } },
+            };
+            const archiveAgg = {
+                ...entry({ runId: 'archive-agg-0001', isl: 1000, osl: 1000, conc: 16, output: 1500 }),
+                architecture: 'aggregated',
+                pd_ratio: 'Aggregated',
+                configuration: '2 TP4',
+                metrics: { output_tput: 1500, ttft: { p50: 240, mean: 250 } },
+            };
+            const plain = {
+                ...entry({ runId: 'plain-no-topo-0001', isl: 1000, osl: 1000, conc: 8, output: 900 }),
+                metrics: { output_tput: 900, ttft: { p50: 120, mean: 130 } },
+            };
+
+            const runs = buildRuns([pdEntry, archivePd, archiveAgg, plain]);
+            const byId = (id) => runs.find((r) => r.runId === id);
+
+            assert.strictEqual(byId('pd-labeled-0001').topology, 'Disaggregated · 2P1D (P: TP4, D: TP8)');
+            assert.strictEqual(seriesPoints(byId('pd-labeled-0001').points, { latency: 'ttft', stat: 'p50' })[0].topology, 'Disaggregated · 2P1D (P: TP4, D: TP8)');
+
+            assert.strictEqual(byId('archive-pd-0001').topology, 'Disaggregated · 1P3D (TP4)');
+            assert.strictEqual(seriesPoints(byId('archive-pd-0001').points, { latency: 'ttft', stat: 'p50' })[0].topology, 'Disaggregated · 1P3D (TP4)');
+
+            assert.strictEqual(byId('archive-agg-0001').topology, 'Aggregated · 2× TP4');
+            assert.strictEqual(seriesPoints(byId('archive-agg-0001').points, { latency: 'ttft', stat: 'p50' })[0].topology, 'Aggregated · 2× TP4');
+
+            assert.strictEqual(topologyOf(plain), null);
+            assert.strictEqual(seriesPoints(byId('plain-no-topo-0001').points, { latency: 'ttft', stat: 'p50' })[0].topology, undefined);
+        }
 
         console.log('catalog: all tests passed');
     });

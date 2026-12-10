@@ -28,7 +28,10 @@
 
 import { getBenchmarkKey } from '../../utils/dashboardHelpers';
 import { DEFAULT_PRICING_CATALOG, normalizeAcceleratorId } from '../../utils/pricingEngine';
+import { resolveEntryTopology } from '../../utils/topology.js';
 import { readInstanceMode } from '../../config/site.js';
+
+export const topologyOf = resolveEntryTopology;
 
 // Captured once per page load; relative dates ("Today") use it as "now".
 export const LOADED_AT = Date.now();
@@ -697,7 +700,7 @@ export function shortRunId(id) {
     return `…${s.slice(-12)}`;
 }
 
-function toPoint(d, runKey, chips = accelCountOf(d)) {
+function toPoint(d, runKey, chips = accelCountOf(d), runTopology = null) {
     const errCount = Number(d.metrics?.error_count ?? d.error_count ?? 0) || 0;
     // Uploads (benchmark report v0.2) keep the request total only in the raw report.
     const requests = num(
@@ -708,6 +711,7 @@ function toPoint(d, runKey, chips = accelCountOf(d)) {
     // Total is input + output. Without a recorded input rate it's unknown, not
     // equal to output, so the Total toggle switches off instead of mislabelling.
     const total = output == null || input == null ? null : output + input;
+    const topology = resolveEntryTopology(d) || runTopology;
     const point = {
         key: runKey,
         runKey,
@@ -719,6 +723,7 @@ function toPoint(d, runKey, chips = accelCountOf(d)) {
         chips,
         outputPerChip: output == null ? null : output / chips,
         totalPerChip: total == null ? null : total / chips,
+        ...(topology ? { topology } : {}),
         errCount,
         errPct: requests ? (errCount / requests) * 100 : errCount > 0 ? null : 0,
         ts: entryTs(d),
@@ -790,7 +795,8 @@ export function buildRuns(entries, { aliases = {}, submissionsMap = {} } = {}) {
         if (reported?.topology) hwRaw = hwRaw.replace(/[-_\s]?\d+x\d+(?:x\d+)?$/i, '') || hwRaw;
         hwRaw = hardwareName(hwRaw);
         const accelCount = reported?.chips || mostCommon(list.map(accelCountOf).filter((n) => n > 1)) || accelCountOf(d0);
-        const all = list.map((d) => toPoint(d, key, accelCount));
+        const topology = mostCommon(list.map(resolveEntryTopology)) || resolveEntryTopology(d0);
+        const all = list.map((d) => toPoint(d, key, accelCount, topology));
         const points = loadOrder(all.filter((p) => p.output != null)).points;
         if (!points.length) return;
         // Stages with no output throughput can't be plotted. Note them so the
@@ -859,6 +865,7 @@ export function buildRuns(entries, { aliases = {}, submissionsMap = {} } = {}) {
             sourceRaw: String(d0.source || 'local'),
             category,
             setup,
+            topology,
             variant,
             setupDetail: setup === stack?.setup ? stack?.detail || null : variant && setup?.startsWith(variant) ? `${setup}, named from the run label` : null,
             // The uploader's own name for the run ("run-20260831-h100-standard-k8s").
@@ -884,7 +891,7 @@ export function buildRuns(entries, { aliases = {}, submissionsMap = {} } = {}) {
             // Uploads can set raw_url themselves, so only http(s) and this site's
             // own paths (/results/…) become a link, never a script URL.
             rawUrl: [d0._raw?.source_info?.raw_url, d0.source_info?.raw_url, d0.raw_url].find((u) => typeof u === 'string' && /^(https?:\/\/|\/(?!\/))/i.test(u.trim())) || null,
-            searchText: [d0.model_name, harness, src.label, category, setup, variant, stack?.detail, engine, runId, rawRunLabel, measuredWorkload, handleOf(d0.github_author)]
+            searchText: [d0.model_name, harness, src.label, category, setup, topology, variant, stack?.detail, engine, runId, rawRunLabel, measuredWorkload, handleOf(d0.github_author)]
                 .filter(Boolean)
                 .join(' ')
                 .toLowerCase(),
@@ -1257,6 +1264,7 @@ export function curveDraftFromRuns(runs) {
         category: mostCommon(runs.map((r) => r.category)) || 'Uncategorized',
         engine: mostCommon(runs.map((r) => r.engine)) || '',
         setup: commonValue(runs.map((r) => r.setup)) || '',
+        topology: commonValue(runs.map((r) => r.topology)) || '',
         notes: '',
     };
     return {
@@ -1278,7 +1286,17 @@ export function seriesPoints(points, { latency = 'ttft', stat = null, throughput
     return points.flatMap((p) => {
         const y = latencyValue(p, latency, stat);
         if (!isNum(p[throughput]) || !isNum(y)) return [];
-        return [{ x: p[throughput], y, conc: p.conc, key: p.key, idLabel: p.idLabel, ...(statUnknown(p, latency, stat) ? { statUnknown: true } : {}) }];
+        return [
+            {
+                x: p[throughput],
+                y,
+                conc: p.conc,
+                key: p.key,
+                idLabel: p.idLabel,
+                ...(p.topology ? { topology: p.topology } : {}),
+                ...(statUnknown(p, latency, stat) ? { statUnknown: true } : {}),
+            },
+        ];
     });
 }
 
@@ -1655,6 +1673,7 @@ export function watchSeries(rows, refPoints, watch) {
                 missing: watch.atConc == null ? [...refConcs].filter((c) => !all.some((q) => q.conc === c)).sort((a, b) => a - b) : [],
                 title: row.title,
                 setup: row.setup,
+                topology: hit.point?.topology || rep.runs.map((r) => r.topology).find(Boolean) || null,
                 runs: rep.runs,
             });
         })

@@ -51,6 +51,7 @@ import { cn } from '../utils/cn';
 import { FALLBACK_PREFIX_CACHE_DATA } from '../utils/wellLitPathData.js';
 import { PREFIX_CACHE_PROOF, computePrefixCacheProof } from '../utils/wellLitProofs.js';
 import { renderWellLitProofOutcome } from '../utils/dashboardHelpers';
+import { splitTopologySummary } from '../utils/topology';
 
 const CONTEXT_SIZES = ['30k', '50k', '70k'];
 
@@ -83,12 +84,26 @@ const RichPrefixCacheTooltip = ({ active, payload, zoomXAxis, zoomYAxis }) => {
     const yLabelMap = { output: 'Out Tok/s', input: 'In Tok/s', total: 'Tot Tok/s', qps: 'QPS' };
     const xLabel = xLabelMap[zoomXAxis] || 'Latency';
     const yLabel = yLabelMap[zoomYAxis] || 'Throughput';
+    const topo = splitTopologySummary(pl.topology);
+    const concLine = pl.concurrency != null ? `Concurrency ${pl.concurrency}` : null;
+    const metaLines = [
+        `Context scale: ${pl.workloadSize} shared prefix`,
+        concLine,
+        topo?.modeLabel,
+        topo?.detail,
+    ].filter(Boolean);
 
     return (
         <ChartTooltip
             className="min-w-[240px]"
             title={`${pl.tierLabel} (${pl.percentile})`}
-            subtitle={`Context scale: ${pl.workloadSize} shared prefix`}
+            subtitle={
+                <div className="space-y-0.5">
+                    {metaLines.map((line, i) => (
+                        <div key={i}>{line}</div>
+                    ))}
+                </div>
+            }
         >
             <div className="space-y-1.5 pt-1 border-t border-zinc-200">
                 <ChartTooltipRow
@@ -123,7 +138,7 @@ function PrefixCacheTelemetryChart({
     const [zoomYAxis, setZoomYAxis] = useState('output');
     const [zoomLogScale, setZoomLogScale] = useState(Boolean(initialLogScale));
     const [zoomPerChip, setZoomPerChip] = useState(false);
-    const [visiblePercentiles, setVisiblePercentiles] = useState(['P50', 'P90', 'P99']);
+    const [visiblePercentiles, setVisiblePercentiles] = useState(['P90']);
     const [zoomXMax, setZoomXMax] = useState(Infinity);
     const [showFilters, setShowFilters] = useState(true);
 
@@ -178,11 +193,24 @@ function PrefixCacheTelemetryChart({
                     yVal = yVal / chipDivisor;
 
                     if (xVal > 0 && yVal > 0) {
+                        const reps = Number(run.replicas || activeConfig.replicas) || null;
+                        const tp = Number(run.tp || activeConfig.tp) || null;
+                        const topology =
+                            run.topology ||
+                            (reps && tp
+                                ? `Aggregated · ${reps}× TP${tp}`
+                                : reps
+                                    ? `Aggregated · ${reps} ${reps === 1 ? 'replica' : 'replicas'}`
+                                    : tp
+                                        ? `Aggregated · TP${tp}`
+                                        : 'Aggregated');
                         points.push({
                             tierKey: tier.key,
                             tierLabel: tier.label,
                             percentile: pKey,
                             workloadSize: run.workloadSize,
+                            concurrency: run.concurrency ?? null,
+                            topology,
                             dynamic_x: parseFloat(xVal.toFixed(2)),
                             dynamic_y: parseFloat(yVal.toFixed(2)),
                         });
@@ -192,7 +220,7 @@ function PrefixCacheTelemetryChart({
         });
 
         return points.sort((a, b) => a.dynamic_x - b.dynamic_x);
-    }, [fetchedData, selectedModel, seriesMeta, zoomXAxis, zoomYAxis, zoomPerChip, activeConfig.replicas]);
+    }, [fetchedData, selectedModel, seriesMeta, zoomXAxis, zoomYAxis, zoomPerChip, activeConfig.replicas, activeConfig.tp]);
 
     const rawDataMax = derivedPoints.length > 0
         ? Math.max(...derivedPoints.map((d) => d.dynamic_x))
@@ -415,7 +443,7 @@ function PrefixCacheTelemetryChart({
                                 );
                                 if (!lineData.length) return null;
                                 const strokeDasharray =
-                                    pKey === 'P90' ? '6 4' : pKey === 'P99' ? '2 3' : undefined;
+                                    pKey === 'P50' ? '6 4' : pKey === 'P99' ? '2 3' : undefined;
                                 return (
                                     <Line
                                         key={`${tier.key}-${pKey}`}
@@ -424,12 +452,12 @@ function PrefixCacheTelemetryChart({
                                         dataKey="dynamic_y"
                                         name={`${tier.label} (${pKey})`}
                                         stroke={tier.color}
-                                        strokeWidth={pKey === 'P50' ? 2.5 : 1.75}
+                                        strokeWidth={pKey === 'P90' ? 2.5 : 1.75}
                                         strokeDasharray={strokeDasharray}
                                         dot={
                                             <CustomSeriesDot
                                                 shape={tier.shape}
-                                                r={pKey === 'P50' ? 4 : 3.25}
+                                                r={pKey === 'P90' ? 4 : 3.25}
                                             />
                                         }
                                         activeDot={
@@ -604,7 +632,7 @@ export default function PrefixCacheOffloadingDashboard({ onNavigateBack, onNavig
     }
 
     const activeLineStyle =
-        selectedPercentile === 'P90'
+        selectedPercentile === 'P50'
             ? 'dashed'
             : selectedPercentile === 'P99'
               ? 'dotted'

@@ -232,6 +232,7 @@ export function RunDetail({ run, parentRow, curvesUsingRun, copy, canCurate = ()
                                 { label: 'Harness', value: run.harness },
                                 { label: 'Serving engine', value: run.engine },
                                 { label: 'Deployment', value: run.setupDetail || run.setup },
+                                ...(run.topology ? [{ label: 'Topology', value: run.topology, mono: true }] : []),
                                 { label: 'Category', value: run.category },
                                 { label: 'Source', value: run.source },
                                 { label: 'Measured', value: fmtDateTime(run.ts) },

@@ -22,6 +22,9 @@ import yaml from 'js-yaml';
 import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
 import { createEntry, normalizeModelName, normalizeHardware, extractAcceleratorCount } from './dataParser.js';
+import { extractStackTopology } from './topology.js';
+
+export { extractStackTopology };
 
 // ---------------------------------------------------------------------------
 // Internal helpers
@@ -797,7 +800,8 @@ export function parseReportV02(yamlText, filename) {
     );
     const std = primaryComponent.standardized || {};
     const accel = std.accelerator || {};
-    const parallelism = accel.parallelism || {};
+    const parallelism = accel.parallelism || std.parallelism || {};
+    const topology = extractStackTopology(stack);
     const load = doc.scenario?.load?.standardized || {};
 
     const rawModel = std.model?.name || doc.scenario?.load?.native?.config?.server?.model_name;
@@ -812,8 +816,9 @@ export function parseReportV02(yamlText, filename) {
         model: modelVal,
         hardware: accelVal,
         acceleratorCount: accel.count ?? (extractAcceleratorCount(accelVal) > 1 ? extractAcceleratorCount(accelVal) : null),
-        tp: parallelism.tp ?? null,
-        role: std.role || 'aggregate',
+        tp: parallelism.tp ?? topology?.tp ?? null,
+        role: topology?.mode === 'disaggregated' ? 'disaggregated' : (std.role || 'aggregate'),
+        topology,
         inferenceTool: inferenceToolVal,
         inferenceToolVersion: inferenceToolVersionVal,
         harness: harnessVal,
@@ -1584,6 +1589,10 @@ export function stageToEntry(stage) {
         stage.tags || stage.payload?.tags || stage.metadata?.tags || stage.payload?.metadata?.tags
     );
 
+    const topology = scenario.topology || (stage.rawReport?.scenario?.stack ? extractStackTopology(stage.rawReport.scenario.stack) : null);
+    const isDisaggregated = topology?.mode === 'disaggregated';
+    const isAggregated = topology?.mode === 'aggregated';
+
     return createEntry({
         payload: stage.payload || null,
         forked_from: stage.forked_from || stage.payload?.forked_from || null,
@@ -1623,6 +1632,14 @@ export function stageToEntry(stage) {
         pii_scrub_summary: stage.pii_scrub_summary || stage.payload?.pii_scrub_summary || null,
 
         // Hoist key metrics to root for Chart compatibility
+        ...(isDisaggregated ? {
+            architecture: 'disaggregated',
+            pd_ratio: topology.pdRatioColon || topology.pdRatio,
+        } : isAggregated ? {
+            architecture: 'aggregated',
+            pd_ratio: 'Aggregated',
+        } : {}),
+        ...(topology?.summary ? { topology: topology.summary } : {}),
         time_per_output_token: performance.tpotMean ?? null,
         tpot: performance.tpotMean ?? null,
         ntpot: performance.ntpotMean ?? performance.tpotMean ?? null,
@@ -1660,7 +1677,19 @@ export function stageToEntry(stage) {
             precision: '',
             timestamp: ts,
             tp: scenario.tp || 1,
-            architecture: scenario.role || 'aggregate',
+            architecture: isDisaggregated ? 'disaggregated' : (scenario.role || 'aggregate'),
+            ...(topology ? { topology } : {}),
+            ...(isDisaggregated ? {
+                pd_ratio: topology.pdRatioColon || topology.pdRatio,
+                ...(topology.prefillReplicas > 0 ? { prefill_node_count: topology.prefillReplicas } : {}),
+                ...(topology.decodeReplicas > 0 ? { decode_node_count: topology.decodeReplicas } : {}),
+                ...(topology.prefillTp !== null ? { prefill_tp: topology.prefillTp } : {}),
+                ...(topology.decodeTp !== null ? { decode_tp: topology.decodeTp } : {}),
+                ...(topology.roles?.length ? { roles: topology.roles } : {}),
+            } : isAggregated ? {
+                pd_ratio: 'Aggregated',
+                ...(topology.replicas ? { node_count: topology.replicas } : {}),
+            } : {}),
             components: components || [],
             tags,
             stage_index: stage.prism_stage_index !== undefined && stage.prism_stage_index !== null

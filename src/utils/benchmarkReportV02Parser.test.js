@@ -2367,3 +2367,141 @@ describe('cache rate units', () => {
             .toEqual({ mean: 0.4, p50: 0.2, p99: 3.5, units: 'percent' });
     });
 });
+
+describe('deployment topology extraction from scenario.stack', () => {
+    it('extracts disaggregated xPyD replicas, asymmetric parallelism, and role metadata while ignoring non-serving components', () => {
+        const report = {
+            version: '0.2',
+            scenario: {
+                stack: [
+                    { metadata: { label: 'llm-d-gateway' }, standardized: { kind: 'gateway', tool: 'envoy' } },
+                    { metadata: { label: 'epp-scheduler' }, standardized: { kind: 'scheduler', tool: 'llm-d-inference-scheduler' } },
+                    {
+                        metadata: { label: 'llm-d-pd-prefill' },
+                        standardized: {
+                            kind: 'inference_engine',
+                            role: 'prefill',
+                            tool: 'vllm',
+                            replicas: 2,
+                            model: { name: 'Qwen/Qwen3-32B' },
+                            accelerator: { model: 'H100', count: 4, parallelism: { tp: 4, ep: 8 } },
+                        },
+                    },
+                    {
+                        metadata: { label: 'llm-d-pd-decode' },
+                        standardized: {
+                            kind: 'inference_engine',
+                            role: 'decode',
+                            tool: 'vllm',
+                            replicas: 1,
+                            model: { name: 'Qwen/Qwen3-32B' },
+                            accelerator: { model: 'H100', count: 8, parallelism: { tp: 8, dp_local: 2, ep: 16 } },
+                        },
+                    },
+                ],
+                load: { standardized: { tool: 'inference-perf', concurrency: 32 } },
+            },
+            results: {
+                request_performance: {
+                    aggregate: {
+                        throughput: { output_token_rate: { mean: 1800, units: 'tokens/s' } },
+                        latency: { time_to_first_token: { p50: 0.25, units: 's' } },
+                    },
+                },
+            },
+        };
+
+        const stage = parseReportV02(report, 'pd_stage.yaml');
+        expect(stage.scenario.role).toBe('disaggregated');
+        expect(stage.scenario.topology).toMatchObject({
+            mode: 'disaggregated',
+            prefillReplicas: 2,
+            decodeReplicas: 1,
+            totalReplicas: 3,
+            pdRatio: '2P1D',
+            pdRatioColon: '2:1',
+            prefillTp: 4,
+            decodeTp: 8,
+            prefillParallelism: 'TP4·EP8',
+            decodeParallelism: 'TP8·DP2·EP16',
+            summary: 'Disaggregated · 2P1D (P: TP4·EP8, D: TP8·DP2·EP16)',
+        });
+
+        const entry = stageToEntry(stage);
+        expect(entry.architecture).toBe('disaggregated');
+        expect(entry.pd_ratio).toBe('2:1');
+        expect(entry.topology).toBe('Disaggregated · 2P1D (P: TP4·EP8, D: TP8·DP2·EP16)');
+        expect(entry.metadata.architecture).toBe('disaggregated');
+        expect(entry.metadata.pd_ratio).toBe('2:1');
+        expect(entry.metadata.prefill_node_count).toBe(2);
+        expect(entry.metadata.decode_node_count).toBe(1);
+        expect(entry.metadata.prefill_tp).toBe(4);
+        expect(entry.metadata.decode_tp).toBe(8);
+        expect(entry.metadata.roles).toEqual([
+            { type: 'prefill', count: 2, tp: 4, parallelism: 'TP4·EP8' },
+            { type: 'decode', count: 1, tp: 8, parallelism: 'TP8·DP2·EP16' },
+        ]);
+    });
+
+    it('collapses symmetric P/D parallelism into a single compact summary', () => {
+        const report = {
+            version: '0.2',
+            scenario: {
+                stack: [
+                    { standardized: { kind: 'inference_engine', role: 'prefill', replicas: 1, accelerator: { parallelism: { tp: 4 } } } },
+                    { standardized: { kind: 'inference_engine', role: 'decode', replicas: 3, accelerator: { parallelism: { tp: 4 } } } },
+                ],
+            },
+            results: {},
+        };
+
+        const entry = stageToEntry(parseReportV02(report, 'sym_pd.yaml'));
+        expect(entry.topology).toBe('Disaggregated · 1P3D (TP4)');
+        expect(entry.pd_ratio).toBe('1:3');
+    });
+
+    it('extracts aggregated replicas and parallelism cleanly', () => {
+        const withReplicas = {
+            version: '0.2',
+            scenario: {
+                stack: [
+                    {
+                        metadata: { label: 'standard-k8s' },
+                        standardized: {
+                            kind: 'inference_engine',
+                            role: 'aggregate',
+                            tool: 'vllm',
+                            replicas: 4,
+                            model: { name: 'Qwen/Qwen3-32B' },
+                            accelerator: { model: 'H100', count: 4, parallelism: { tp: 4 } },
+                        },
+                    },
+                ],
+            },
+            results: {},
+        };
+        const aggEntry = stageToEntry(parseReportV02(withReplicas, 'agg.yaml'));
+        expect(aggEntry.architecture).toBe('aggregated');
+        expect(aggEntry.pd_ratio).toBe('Aggregated');
+        expect(aggEntry.topology).toBe('Aggregated · 4× TP4');
+        expect(aggEntry.metadata.node_count).toBe(4);
+
+        const withoutReplicas = {
+            version: '0.2',
+            scenario: {
+                stack: [
+                    {
+                        standardized: {
+                            kind: 'inference_engine',
+                            role: 'aggregate',
+                            accelerator: { model: 'H100', parallelism: { tp: 8 } },
+                        },
+                    },
+                ],
+            },
+            results: {},
+        };
+        const noRepEntry = stageToEntry(parseReportV02(withoutReplicas, 'agg_norep.yaml'));
+        expect(noRepEntry.topology).toBe('Aggregated · TP8');
+    });
+});

@@ -21,6 +21,7 @@ import {
     getAxisConfig,
     GoogleMark,
 } from './ui';
+import { splitTopologySummary } from '../utils/topology';
 
 // Series colors from the shared CVD-safe chart palette, assigned stably by entity:
 // Standard Kubernetes (reference baseline) → amber slot (CHART_SERIES[2])
@@ -37,13 +38,34 @@ export const SCENARIO_SHAPES = {
     router: 'diamond',
 };
 
-const RichSchedulingTooltip = ({ active, payload, zoomXAxis, zoomYAxis }) => {
+const RichSchedulingTooltip = ({ active, payload, metadata, zoomXAxis, zoomYAxis }) => {
     if (!active || !payload || !payload.length) return null;
 
     const pl = payload[0].payload;
     const hw = pl.hardware || 'H100';
     const model = pl.model_name || 'Qwen3-32B';
     const qpsVal = pl.qps ?? pl.y ?? 'N/A';
+
+    const fallbackTopo =
+        metadata?.topology ||
+        (metadata?.replicas && metadata?.tp
+            ? `Aggregated · ${metadata.replicas}× TP${metadata.tp}`
+            : metadata?.replicas
+                ? `Aggregated · ${metadata.replicas} replicas`
+                : null);
+    const topo = splitTopologySummary(pl.topology || fallbackTopo);
+    const concLine =
+        pl.concurrency != null
+            ? `Concurrency ${pl.concurrency}`
+            : pl.estimatedConcurrency != null
+                ? `Concurrency ~${pl.estimatedConcurrency} (avg)`
+                : null;
+    const metaLines = [
+        `${hw} · ${model}${pl.interpolated ? ' · Interpolated' : ''}`,
+        concLine,
+        topo?.modeLabel,
+        topo?.detail,
+    ].filter(Boolean);
 
     const xLabelMap = { tpot: 'TPOT', ntpot: 'NTPOT', ttft: 'TTFT', itl: 'ITL', e2e: 'E2E' };
     const yLabelMap = { output: 'Out Tok/s', input: 'In Tok/s', total: 'Tot Tok/s', qps: 'QPS' };
@@ -71,7 +93,13 @@ const RichSchedulingTooltip = ({ active, payload, zoomXAxis, zoomYAxis }) => {
         <ChartTooltip
             className="min-w-[240px]"
             title={`QPS: ${qpsVal}`}
-            subtitle={`${hw} · ${model}${pl.interpolated ? ' · Interpolated' : ''}`}
+            subtitle={
+                <div className="space-y-0.5">
+                    {metaLines.map((line, i) => (
+                        <div key={i}>{line}</div>
+                    ))}
+                </div>
+            }
         >
             <div className="space-y-2.5 pt-1 border-t border-zinc-200">
                 {Object.entries(groups).map(([groupName, items]) => {
@@ -132,7 +160,7 @@ const IntelligentRoutingChart = ({
         initialLogScale !== undefined ? Boolean(initialLogScale) : (initialXAxis || 'tpot') === 'ntpot'
     );
     const [zoomPerChip, setZoomPerChip] = useState(false);
-    const [visiblePercentiles, setVisiblePercentiles] = useState(['P50', 'P90', 'P99']);
+    const [visiblePercentiles, setVisiblePercentiles] = useState(['P90']);
     const [zoomXMax, setZoomXMax] = useState(Infinity);
     const [showFilters, setShowFilters] = useState(true);
 
@@ -141,6 +169,8 @@ const IntelligentRoutingChart = ({
               machineType: metadata.machineType || 'a3-highgpu-8g',
               accelerator: metadata.accelerator || data?.[0]?.hardware || 'NVIDIA H100',
               replicas: metadata.replicas ?? 8,
+              tp: metadata.tp ?? 2,
+              topology: metadata.topology || null,
               model: metadata.model || data?.[0]?.model_name || 'Qwen3-32B',
               precision: metadata.precision || 'BF16',
               engine: metadata.engine || 'vLLM',
@@ -149,6 +179,8 @@ const IntelligentRoutingChart = ({
               machineType: 'a3-highgpu-8g',
               accelerator: 'NVIDIA H100',
               replicas: 8,
+              tp: 2,
+              topology: null,
               model: 'Qwen3-32B',
               precision: 'BF16',
               engine: 'vLLM',
@@ -231,6 +263,8 @@ const IntelligentRoutingChart = ({
                             ...item,
                             type: 'baseline',
                             percentile: pKey.toUpperCase(),
+                            concurrency: item.baseline_concurrency ?? item.concurrency ?? null,
+                            estimatedConcurrency: item.baseline_estimated_concurrency ?? null,
                             dynamic_x: parseFloat(b_xVal.toFixed(4)),
                             dynamic_y: parseFloat(b_yVal.toFixed(4)),
                         });
@@ -240,6 +274,8 @@ const IntelligentRoutingChart = ({
                             ...item,
                             type: 'router',
                             percentile: pKey.toUpperCase(),
+                            concurrency: item.router_concurrency ?? item.concurrency ?? null,
+                            estimatedConcurrency: item.router_estimated_concurrency ?? null,
                             dynamic_x: parseFloat(r_xVal.toFixed(4)),
                             dynamic_y: parseFloat(r_yVal.toFixed(4)),
                         });
@@ -491,6 +527,7 @@ const IntelligentRoutingChart = ({
                             cursor={cursorProps()}
                             content={
                                 <RichSchedulingTooltip
+                                    metadata={displayMetadata}
                                     zoomXAxis={zoomXAxis}
                                     zoomYAxis={zoomYAxis}
                                 />
@@ -520,7 +557,7 @@ const IntelligentRoutingChart = ({
                                     : SCENARIO_SHAPES.router;
 
                                 let dashArray;
-                                if (k.includes('P90')) {
+                                if (k.includes('P50')) {
                                     dashArray = '6 4';
                                 } else if (k.includes('P99')) {
                                     dashArray = '2 3';
@@ -542,7 +579,7 @@ const IntelligentRoutingChart = ({
                                         name={k}
                                         stroke={strokeColor}
                                         strokeDasharray={dashArray}
-                                        strokeWidth={k.includes('P50') || !isPercentileAxis ? 2.5 : 2}
+                                        strokeWidth={k.includes('P90') || !isPercentileAxis ? 2.5 : 2}
                                         dot={<CustomSeriesDot shape={markerShape} r={3.8} />}
                                         activeDot={<CustomSeriesDot shape={markerShape} r={5.5} />}
                                         isAnimationActive={false}

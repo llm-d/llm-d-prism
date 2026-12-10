@@ -1,6 +1,7 @@
 import yaml from 'js-yaml';
 import { v4 as uuidv4 } from 'uuid';
 import { parseReportV02, groupStagesIntoRuns, isValidRunEid } from './benchmarkReportV02Parser.js';
+import { extractStackTopology } from './topology.js';
 
 const generateUUID = () => {
     return uuidv4();
@@ -257,6 +258,28 @@ export const parseInferenceSchedulingReport = (content, filePath) => {
         const prefill_node_count = doc.prefill_node_count || config.prefill_node_count || 0;
         const decode_node_count = doc.decode_node_count || config.decode_node_count || 0;
         const num_nodes = prefill_node_count + decode_node_count;
+        const rawStack = Array.isArray(doc.scenario?.stack) ? doc.scenario.stack : [];
+        const hasPopulatedStack = rawStack.some((c) => {
+            const s = c?.standardized || {};
+            const par = s.accelerator?.parallelism || s.parallelism || {};
+            return (
+                s.role === 'prefill' ||
+                (Number(s.replicas) > 1) ||
+                (Number(par.tp) > 1) ||
+                (Number(par.pp) > 1) ||
+                (Number(par.dp) > 1) ||
+                (Number(par.ep) > 1) ||
+                Boolean(s.accelerator?.model && String(s.accelerator.model).trim()) ||
+                Boolean(s.tool && String(s.tool).trim())
+            );
+        });
+        const stackTopology = hasPopulatedStack ? extractStackTopology(rawStack)?.summary || null : null;
+        const topology = stackTopology || (prefill_node_count > 0 || decode_node_count > 0 ? `Disaggregated · ${prefill_node_count}P${decode_node_count}D` : null);
+        const loadStd = doc.scenario?.load?.standardized || {};
+        const concurrency = loadStd.concurrency ?? doc.scenario?.load?.native?.config?.load?.stages?.[0]?.concurrency_level ?? null;
+        const qpsMean = throughput.request_rate?.mean || 0;
+        const e2eMeanS = latency.request_latency?.mean || 0;
+        const estimatedConcurrency = concurrency == null && qpsMean > 0 && e2eMeanS > 0 ? Math.round(qpsMean * e2eMeanS) : null;
         
         const stageMatch = filePath.match(/_stage_(\d+)_/);
         const stage = stageMatch ? parseInt(stageMatch[1], 10) : (doc.scenario?.load?.standardized?.stage || 0);
@@ -272,6 +295,9 @@ export const parseInferenceSchedulingReport = (content, filePath) => {
             precision,
             serving_engine,
             num_nodes: num_nodes || 4,
+            topology,
+            concurrency,
+            estimatedConcurrency,
             runId,
             stage,
             qps: throughput.request_rate?.mean || 0,
@@ -574,6 +600,8 @@ export const parseAgenticWorkloadReport = (content, filePath) => {
 
         const stack = doc.scenario?.stack?.[0]?.standardized || {};
         const load = doc.scenario?.load?.native?.stages?.[0] || {};
+        const topology = extractStackTopology(doc.scenario?.stack)?.summary || null;
+        const tp = stack.accelerator?.parallelism?.tp || null;
 
         const parts = filePath.split('/');
         const scenario = parts[1] || 'unknown';
@@ -585,11 +613,13 @@ export const parseAgenticWorkloadReport = (content, filePath) => {
             filePath,
             scenario,
             scenarioId,
-            concurrency: load.concurrency_level || 0,
+            concurrency: doc.scenario?.load?.standardized?.concurrency ?? load.concurrency_level ?? 0,
             model: stack.model?.name || 'Unknown',
             accelerator: stack.accelerator?.type || 'Unknown',
             machineType: stack.machine_type || 'Unknown',
             replicas: stack.replicas || 0,
+            tp,
+            topology,
             acceleratorCount: stack.accelerator?.count || stack.replicas || 1,
             inputLengthMean: requests.input_length?.mean || 0,
             outputLengthMean: requests.output_length?.mean || 0,
