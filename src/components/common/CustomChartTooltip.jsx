@@ -16,6 +16,7 @@ import React from 'react';
 import { Row } from './Row';
 import { normalizeQualityModelName } from '../../utils/qualityParser';
 import { getAcceleratorCount } from '../../utils/dashboardHelpers';
+import { resolveEntryTopology, splitTopologySummary } from '../../utils/topology';
 import { cn } from '../../utils/cn';
 
 // Find the baseline Y at the nearest baseline point to a target X. Used to
@@ -141,7 +142,9 @@ export const CustomChartTooltip = ({ active, payload, label, xLabel, yLabel, qua
                      const machine = d.machine_type || meta.machine_type;
                      const accelerator = d.accelerator_type || meta.accelerator_type || meta.accelerator;
                      const chips = meta.accelerator_count || d.accelerator_count || getAcceleratorCount(d);
-                     const tp = d.tp || meta.tensor_parallelism || d.tensor_parallelism;
+                     const tp = d.tp || meta.tp || meta.tensor_parallelism || d.tensor_parallelism;
+                     const topologySummary = resolveEntryTopology(d);
+                     const topo = splitTopologySummary(topologySummary);
                      const rawIsl = d.workload?.input_tokens ?? d.isl ?? meta.input_seq_len;
                      const rawOsl = d.workload?.output_tokens ?? d.osl ?? meta.output_seq_len;
                      const formatSeqNum = (val) => {
@@ -170,7 +173,12 @@ export const CustomChartTooltip = ({ active, payload, label, xLabel, yLabel, qua
                     })();
 
                      // Determine if Disaggregated
-                     const isDisaggregated = (meta.prefill_node_count > 0 || meta.decode_node_count > 0);
+                     const isDisaggregated = (
+                         meta.prefill_node_count > 0 ||
+                         meta.decode_node_count > 0 ||
+                         meta.topology?.mode === 'disaggregated' ||
+                         String(d.architecture || meta.architecture || '').toLowerCase() === 'disaggregated'
+                     );
 
                     return (
                         <div key={index} className="flex flex-col">
@@ -188,6 +196,12 @@ export const CustomChartTooltip = ({ active, payload, label, xLabel, yLabel, qua
                                                 {machine && machine !== hardware ? ` • ${machine}` : ''}
                                              </div>
                                          )}
+                                         {topo && (
+                                             <div className="text-xs text-slate-500 dark:text-slate-400 leading-tight mt-0.5 space-y-0.5">
+                                                 {topo.modeLabel && <div>{topo.modeLabel}</div>}
+                                                 {topo.detail && <div>{topo.detail}</div>}
+                                             </div>
+                                         )}
                                      </div>
                                  </div>
                             </div>
@@ -195,8 +209,21 @@ export const CustomChartTooltip = ({ active, payload, label, xLabel, yLabel, qua
                             {/* Metadata Rows */}
                             <Row label="Stage" value={stageVal} />
                             <Row label="Accelerator" value={accelerator || hardware} />
-                            {isDisaggregated ? (
-                               <Row label="Nodes (P/D)" value={`P:${meta.prefill_node_count}(TP${meta.prefill_tp}) | D:${meta.decode_node_count}(TP${meta.decode_tp})`} />
+                            {topo ? (
+                                <>
+                                    <Row label="Chips" value={chips} />
+                                    {config && config !== 'Unknown' && !/^(\d+\s*:\s*)?(\d+\s*P|\d+\s+TP|\d+\s+Nodes?\s*\()/i.test(String(config).trim()) && (
+                                        <Row label="Config" value={config} />
+                                    )}
+                                </>
+                            ) : isDisaggregated ? (
+                               <Row
+                                   label="Nodes (P/D)"
+                                   value={[
+                                       meta.prefill_node_count > 0 ? `P:${meta.prefill_node_count}${meta.prefill_tp ? `(TP${meta.prefill_tp})` : ''}` : null,
+                                       meta.decode_node_count > 0 ? `D:${meta.decode_node_count}${meta.decode_tp ? `(TP${meta.decode_tp})` : ''}` : null,
+                                   ].filter(Boolean).join(' | ')}
+                               />
                             ) : (
                                <>
                                    <Row label="Chips" value={chips} />

@@ -35,6 +35,7 @@ import {
 } from '../ui';
 import { Notice } from './parts';
 import { LATENCY_METRICS, LATENCY_STATS, OPERATING_TTFT_MS, THROUGHPUT_METRICS, fmtDate, fmtInt, fmtMs, latencyAxis, limitLabel, secondsLabel, throughputMetric } from './catalog';
+import { splitTopologySummary, stripTopologyFromSeriesName } from '../../utils/topology';
 
 const escXml = (s) =>
     String(s ?? '')
@@ -91,12 +92,23 @@ function buildExportSvg(plotEl, { title, subtitle, series, footer = `llm-d Prism
     return { svgString, width: totalW, height: totalH };
 }
 
-function PointTooltip({ active, payload, xLabel, yLabel }) {
+export function PointTooltip({ active, payload, xLabel, yLabel }) {
     if (!active || !payload?.length) return null;
     const p = payload[0].payload;
-    const subtitle = p.conc != null ? `Concurrency ${p.conc}` : p.idLabel ? `Run ${p.idLabel}` : undefined;
+    const concLine = p.conc != null ? `Concurrency ${p.conc}` : p.idLabel ? `Run ${p.idLabel}` : null;
+    const topo = splitTopologySummary(p.topology);
+    const metaLines = [concLine, topo?.modeLabel, topo?.detail].filter(Boolean);
+    const title = topo ? stripTopologyFromSeriesName(p.seriesName) : p.seriesName;
+    const subtitle =
+        metaLines.length > 0 ? (
+            <div className="space-y-0.5">
+                {metaLines.map((line, i) => (
+                    <div key={i}>{line}</div>
+                ))}
+            </div>
+        ) : undefined;
     return (
-        <ChartTooltip title={p.seriesName} subtitle={subtitle}>
+        <ChartTooltip title={title} subtitle={subtitle}>
             <ChartTooltipRow color={p.color} label={xLabel} value={fmtInt(p.x)} />
             <ChartTooltipRow label={yLabel} value={fmtInt(p.showY ?? p.y)} />
             {p.clipped && <div className="pt-1 text-tiny text-amber-700">Above focus ceiling ({fmtMs(p.showY)})</div>}
@@ -343,7 +355,7 @@ export function CurveChart({ series, title = null, latency = 'ttft', stat = null
                             <Scatter
                                 key={s.id}
                                 name={s.name}
-                                data={s.points.map((p) => ({ ...plotPoint(p), seriesName: s.name, color: s.color }))}
+                                data={s.points.map((p) => ({ ...plotPoint(p), seriesName: s.name, color: s.color, topology: p.topology || s.topology }))}
                                 fill={s.color}
                                 line={{
                                     strokeWidth: s.lineStyle === 'solid' ? 2 : 1.5,
@@ -362,7 +374,7 @@ export function CurveChart({ series, title = null, latency = 'ttft', stat = null
                                 <Scatter
                                     key={`${s.id}-excluded`}
                                     name={`${s.name} · excluded`}
-                                    data={s.excluded.map((p) => ({ ...plotPoint(p), seriesName: s.name, color: theme.muted, excluded: true }))}
+                                    data={s.excluded.map((p) => ({ ...plotPoint(p), seriesName: s.name, color: theme.muted, topology: p.topology || s.topology, excluded: true }))}
                                     fill={theme.surface}
                                     stroke={theme.muted}
                                     strokeWidth={1.5}

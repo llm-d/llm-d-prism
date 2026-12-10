@@ -39,6 +39,7 @@ import { scanAgenticWorkloads } from '../utils/gcsScanner';
 import { getLocalDashboardRuns, renderWellLitProofOutcome } from '../utils/dashboardHelpers';
 import { FALLBACK_AGENTIC_DATA } from '../utils/wellLitPathData.js';
 import { AGENTIC_PROOF, computeAgenticProof } from '../utils/wellLitProofs.js';
+import { splitTopologySummary } from '../utils/topology';
 
 const SCENARIOS = [
     {
@@ -141,8 +142,15 @@ const RichAgentWorkloadTooltip = ({ active, payload, metadata, zoomXAxis, zoomYA
 
     const firstPayload = payload[0]?.payload || {};
     const scenarioTitle = firstPayload.scenarioName || 'Agentic Serving';
-    const concStr = firstPayload.concurrency != null ? `Concurrency: ${firstPayload.concurrency}` : '';
+    const concStr = firstPayload.concurrency != null ? `Concurrency ${firstPayload.concurrency}` : '';
     const ctxStr = metadata?.inputLengthMean ? `${Math.round(metadata.inputLengthMean / 1000)}k ctx` : '163k ctx';
+    const topo = splitTopologySummary(firstPayload.topology);
+    const metaLines = [
+        [metadata?.machineType || 'tpu7x-standard-8', ctxStr].filter(Boolean).join(' · '),
+        concStr,
+        topo?.modeLabel,
+        topo?.detail,
+    ].filter(Boolean);
 
     const xLabelMap = { tpot: 'TPOT', ntpot: 'NTPOT', ttft: 'TTFT', itl: 'ITL', e2e: 'E2E' };
     const yLabelMap = { output: 'Out Tok/s', input: 'In Tok/s', total: 'Tot Tok/s', qps: 'QPS' };
@@ -153,13 +161,13 @@ const RichAgentWorkloadTooltip = ({ active, payload, metadata, zoomXAxis, zoomYA
         <ChartTooltip
             className="min-w-[240px]"
             title={`${scenarioTitle} (${firstPayload.percentile || 'P50'})`}
-            subtitle={[
-                metadata?.machineType || 'tpu7x-standard-8',
-                concStr,
-                ctxStr,
-            ]
-                .filter(Boolean)
-                .join(' · ')}
+            subtitle={
+                <div className="space-y-0.5">
+                    {metaLines.map((line, i) => (
+                        <div key={i}>{line}</div>
+                    ))}
+                </div>
+            }
         >
             <div className="space-y-1.5 pt-1 border-t border-zinc-200">
                 <ChartTooltipRow
@@ -193,7 +201,7 @@ function AgenticTelemetryChart({
     const [zoomYAxis, setZoomYAxis] = useState(initialYAxis);
     const [zoomLogScale, setZoomLogScale] = useState(Boolean(initialLogScale));
     const [zoomPerChip, setZoomPerChip] = useState(false);
-    const [visiblePercentiles, setVisiblePercentiles] = useState(['P50', 'P90', 'P99']);
+    const [visiblePercentiles, setVisiblePercentiles] = useState(['P90']);
     const [zoomXMax, setZoomXMax] = useState(Infinity);
     const [showFilters, setShowFilters] = useState(true);
 
@@ -215,11 +223,17 @@ function AgenticTelemetryChart({
                     const yVal = getThroughputValue(d, zoomYAxis) / chipDivisor;
 
                     if (xVal > 0 && yVal > 0) {
+                        const reps = Number(d.replicas) || 8;
+                        const hasDetailedTopo = d.topology && (/disaggregated/i.test(d.topology) || /TP\d+/i.test(d.topology));
+                        const topology = hasDetailedTopo
+                            ? d.topology
+                            : `Aggregated · ${reps}× TP${Number(d.tp) || 8}`;
                         points.push({
                             scenarioId: s.id,
                             scenarioName: s.name,
                             percentile: pKey,
                             concurrency: d.concurrency,
+                            topology,
                             dynamic_x: parseFloat(xVal.toFixed(2)),
                             dynamic_y: parseFloat(yVal.toFixed(2)),
                         });
@@ -460,7 +474,7 @@ function AgenticTelemetryChart({
                                     .sort((a, b) => a.dynamic_x - b.dynamic_x);
                                 if (!lineData.length) return null;
                                 const strokeDasharray =
-                                    pKey === 'P90' ? '6 4' : pKey === 'P99' ? '2 3' : undefined;
+                                    pKey === 'P50' ? '6 4' : pKey === 'P99' ? '2 3' : undefined;
                                 return (
                                     <Line
                                         key={`${s.id}-${pKey}`}
@@ -469,12 +483,12 @@ function AgenticTelemetryChart({
                                         dataKey="dynamic_y"
                                         name={`${s.name} (${pKey})`}
                                         stroke={SCENARIO_COLORS[s.id]}
-                                        strokeWidth={pKey === 'P50' ? 2.5 : 1.75}
+                                        strokeWidth={pKey === 'P90' ? 2.5 : 1.75}
                                         strokeDasharray={strokeDasharray}
                                         dot={
                                             <CustomSeriesDot
                                                 shape={SCENARIO_SHAPES[s.id]}
-                                                r={pKey === 'P50' ? 3.8 : 3.25}
+                                                r={pKey === 'P90' ? 3.8 : 3.25}
                                             />
                                         }
                                         activeDot={
@@ -650,7 +664,7 @@ export default function AgenticWorkloadsDashboard({ onNavigateBack, onNavigate, 
     }
 
     const chartTheme = getChartTheme();
-    const tableLineStyle = selectedPercentile === 'P90' ? 'dashed' : selectedPercentile === 'P99' ? 'dotted' : 'solid';
+    const tableLineStyle = selectedPercentile === 'P50' ? 'dashed' : selectedPercentile === 'P99' ? 'dotted' : 'solid';
 
     return (
         <div className="min-h-full bg-slate-950 text-slate-100 flex flex-col items-center w-full font-sans relative overflow-hidden">

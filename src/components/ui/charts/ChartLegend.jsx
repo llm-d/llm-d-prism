@@ -247,9 +247,9 @@ export function ChartLegend({ entries, items, className }) {
 }
 
 const PERCENTILE_META = {
-    Mean: { id: 'Mean', label: 'Mean', lineStyle: 'solid', barOpacity: 1 },
-    P50: { id: 'P50', label: 'P50', lineStyle: 'solid', barOpacity: 1 },
-    P90: { id: 'P90', label: 'P90', lineStyle: 'dashed', barOpacity: 0.65 },
+    Mean: { id: 'Mean', label: 'Mean', lineStyle: 'dashed', barOpacity: 0.65 },
+    P50: { id: 'P50', label: 'P50', lineStyle: 'dashed', barOpacity: 0.65 },
+    P90: { id: 'P90', label: 'P90', lineStyle: 'solid', barOpacity: 1 },
     P99: { id: 'P99', label: 'P99', lineStyle: 'dotted', barOpacity: 0.4 },
 };
 
@@ -337,12 +337,12 @@ export function PercentileLegendKey({
     const defaultItems =
         percentiles && percentiles.includes('Mean')
             ? [
-                  { id: 'Mean', label: 'Mean', style: 'solid', opacity: 1 },
-                  { id: 'P90', label: 'P90', style: 'dashed', opacity: 0.55 },
+                  { id: 'Mean', label: 'Mean', style: 'dashed', opacity: 0.55 },
+                  { id: 'P90', label: 'P90', style: 'solid', opacity: 1 },
               ]
             : [
-                  { id: 'P50', label: 'P50', style: 'solid', opacity: 1 },
-                  { id: 'P90', label: 'P90', style: 'dashed', opacity: 0.6 },
+                  { id: 'P50', label: 'P50', style: 'dashed', opacity: 0.6 },
+                  { id: 'P90', label: 'P90', style: 'solid', opacity: 1 },
                   { id: 'P99', label: 'P99', style: 'dotted', opacity: 0.35 },
               ];
     const resolvedItems = items ?? defaultItems;

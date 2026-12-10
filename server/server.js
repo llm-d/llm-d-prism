@@ -388,6 +388,9 @@ app.get('/api/prefix-cache/data', async (req, res) => {
                     
                     const engineComponent = doc.scenario?.stack?.find(c => c.standardized?.kind === 'inference_engine') || doc.scenario?.stack?.[0] || {};
                     const stdAcc = engineComponent.standardized?.accelerator || {};
+                    const loadStd = doc.scenario?.load?.standardized || {};
+                    const loadStage0 = doc.scenario?.load?.native?.config?.load?.stages?.[0] || {};
+                    const concurrency = loadStd.concurrency ?? loadStage0.concurrency_level ?? null;
                     
                     const tp = stdAcc.parallelism?.tp || 1;
                     const replicas = engineComponent.standardized?.replicas || 1;
@@ -403,6 +406,7 @@ app.get('/api/prefix-cache/data', async (req, res) => {
                         model: modelName,
                         throughput,
                         qps,
+                        concurrency,
                         totalRate,
                         inputRate,
                         ttft,
@@ -521,11 +525,14 @@ app.get('/api/pd-disaggregation/data', async (req, res) => {
                 const latency = aggregate.latency || {};
                 const throughput = aggregate.throughput || {};
                 const std = prefillComp?.standardized || {};
+                const loadStd = doc.scenario?.load?.standardized || {};
+                const concurrency = loadStd.concurrency ?? doc.scenario?.load?.native?.config?.concurrency_level ?? null;
 
                 results.push({
                     ratio: `${prefill}:${decode}`,
                     prefill,
                     decode,
+                    concurrency,
                     // Latencies stay in ms as reported; the frontend converts
                     // TTFT/E2E to seconds for display.
                     ttft: {

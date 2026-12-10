@@ -25,7 +25,7 @@ import {
 const RUN_SERIES_SLOTS = [1, 3, 4, 0, 2];
 const runColor = (idx) => seriesColor(RUN_SERIES_SLOTS[idx % RUN_SERIES_SLOTS.length]);
 const TREND_COLOR = seriesColor(1);
-const PCT_DASH = { P50: undefined, P90: '6 4', P99: '2 3' };
+const PCT_DASH = { P50: '6 4', P90: undefined, P99: '2 3' };
 // A run that lost this many requests is drawn red: its latencies describe the survivors only.
 const MIN_SUCCESS_RATE = 90;
 

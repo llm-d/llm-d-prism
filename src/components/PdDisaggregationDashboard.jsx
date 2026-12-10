@@ -69,11 +69,18 @@ const fmtSec = (ms) => (ms / 1000).toLocaleString(undefined, { maximumFractionDi
 const ThroughputTooltip = ({ active, payload }) => {
     if (!active || !payload?.length) return null;
     const d = payload[0].payload;
+    const topoDetail = `${d.prefill}P${d.decode}D${d.tp ? ` (TP${d.tp})` : ''}`;
     return (
         <ChartTooltip
             className="min-w-[220px]"
-            title={`P:D ratio ${d.ratio} (${d.prefill}P · ${d.decode}D)`}
-            subtitle="8 TPU v7x replicas · Concurrency 40"
+            title={`P:D ratio ${d.ratio}`}
+            subtitle={
+                <div className="space-y-0.5">
+                    <div>Concurrency {d.concurrency ?? 40}</div>
+                    <div>Disaggregated</div>
+                    <div>{topoDetail}</div>
+                </div>
+            }
         >
             <div className="space-y-1.5 pt-1 border-t border-zinc-200">
                 <ChartTooltipRow
@@ -90,11 +97,19 @@ const ThroughputTooltip = ({ active, payload }) => {
 const LatencyTooltip = ({ active, payload }) => {
     if (!active || !payload?.length) return null;
     const d = payload[0].payload;
+    const topoDetail = `${d.prefill}P${d.decode}D${d.tp ? ` (TP${d.tp})` : ''}`;
     return (
         <ChartTooltip
             className="min-w-[220px]"
-            title={`P:D ratio ${d.ratio} (${d.prefill}P · ${d.decode}D)`}
-            subtitle={`${d.metricLabel} · 8 TPU v7x replicas`}
+            title={`P:D ratio ${d.ratio}`}
+            subtitle={
+                <div className="space-y-0.5">
+                    <div>{d.metricLabel}</div>
+                    <div>Concurrency {d.concurrency ?? 40}</div>
+                    <div>Disaggregated</div>
+                    <div>{topoDetail}</div>
+                </div>
+            }
         >
             <div className="space-y-1.5 pt-1 border-t border-zinc-200">
                 {payload.map((entry) => (
@@ -123,7 +138,7 @@ export default function PdDisaggregationDashboard({ onNavigateBack, onNavigate, 
     const [showThruFilters, setShowThruFilters] = useState(true);
 
     const [latMetric, setLatMetric] = useState('ttft'); // 'ttft' | 'itl' | 'e2e'
-    const [visibleStats, setVisibleStats] = useState(['Mean', 'P90']);
+    const [visibleStats, setVisibleStats] = useState(['P90']);
     const [showChartFilters, setShowChartFilters] = useState(true);
     const [hiddenRatios, setHiddenRatios] = useState([]);
 
@@ -214,6 +229,9 @@ export default function PdDisaggregationDashboard({ onNavigateBack, onNavigate, 
                 ratio: r.ratio,
                 prefill: r.prefill,
                 decode: r.decode,
+                tp: r.tp || 8,
+                concurrency: r.concurrency ?? 40,
+                totalReplicas: r.totalReplicas || (r.prefill + r.decode),
                 value: r.throughput[thruMetric] / divisor,
                 metricLabel: `${THROUGHPUT_LABELS[thruMetric]}${thruPerChip ? ' per Chip' : ''}`,
                 fill: meta.color,
@@ -236,6 +254,9 @@ export default function PdDisaggregationDashboard({ onNavigateBack, onNavigate, 
                 ratio: r.ratio,
                 prefill: r.prefill,
                 decode: r.decode,
+                tp: r.tp || 8,
+                concurrency: r.concurrency ?? 40,
+                totalReplicas: r.totalReplicas || (r.prefill + r.decode),
                 mean: isItl ? r.itl.mean : r[latMetric].mean / 1000,
                 p90: isItl ? null : r[latMetric].p90 / 1000,
                 unit: isItl ? ' ms/tok' : ' s',
@@ -249,7 +270,7 @@ export default function PdDisaggregationDashboard({ onNavigateBack, onNavigate, 
     const latencyYAxisConfig = useMemo(() => {
         const vals = latencyChartData
             .flatMap((d) => [
-                visibleStats.includes('Mean') ? d.mean : 0,
+                latMetric === 'itl' || visibleStats.includes('Mean') ? d.mean : 0,
                 latMetric !== 'itl' && visibleStats.includes('P90') ? d.p90 : 0,
             ])
             .filter((v) => v > 0);
@@ -757,50 +778,11 @@ export default function PdDisaggregationDashboard({ onNavigateBack, onNavigate, 
                                                 cursor={cursorProps()}
                                                 content={<LatencyTooltip />}
                                             />
-                                            {visibleStats.includes('Mean') && (
+                                            {(latMetric === 'itl' || visibleStats.includes('Mean')) && (
                                                 <Line
                                                     type="monotone"
                                                     dataKey="mean"
                                                     name="Mean"
-                                                    stroke={seriesColor(1)}
-                                                    strokeWidth={2.5}
-                                                    dot={(props) => {
-                                                        const { cx, cy, payload } = props;
-                                                        return (
-                                                            <CustomSeriesDot
-                                                                key={`dot-lat-mean-${payload?.ratio}`}
-                                                                cx={cx}
-                                                                cy={cy}
-                                                                fill={payload?.fill || seriesColor(1)}
-                                                                stroke={payload?.fill || seriesColor(1)}
-                                                                shape={payload?.shape || 'circle'}
-                                                                r={4.5}
-                                                            />
-                                                        );
-                                                    }}
-                                                    activeDot={(props) => {
-                                                        const { cx, cy, payload } = props;
-                                                        return (
-                                                            <CustomSeriesDot
-                                                                key={`activedot-lat-mean-${payload?.ratio}`}
-                                                                cx={cx}
-                                                                cy={cy}
-                                                                fill={payload?.fill || seriesColor(1)}
-                                                                stroke={payload?.fill || seriesColor(1)}
-                                                                shape={payload?.shape || 'circle'}
-                                                                r={6}
-                                                                strokeWidth={2}
-                                                            />
-                                                        );
-                                                    }}
-                                                    isAnimationActive={false}
-                                                />
-                                            )}
-                                            {latMetric !== 'itl' && visibleStats.includes('P90') && (
-                                                <Line
-                                                    type="monotone"
-                                                    dataKey="p90"
-                                                    name="P90"
                                                     stroke={seriesColor(1)}
                                                     strokeWidth={1.75}
                                                     strokeDasharray="6 4"
@@ -808,7 +790,7 @@ export default function PdDisaggregationDashboard({ onNavigateBack, onNavigate, 
                                                         const { cx, cy, payload } = props;
                                                         return (
                                                             <CustomSeriesDot
-                                                                key={`dot-lat-p90-${payload?.ratio}`}
+                                                                key={`dot-lat-mean-${payload?.ratio}`}
                                                                 cx={cx}
                                                                 cy={cy}
                                                                 fill={payload?.fill || seriesColor(1)}
@@ -822,13 +804,52 @@ export default function PdDisaggregationDashboard({ onNavigateBack, onNavigate, 
                                                         const { cx, cy, payload } = props;
                                                         return (
                                                             <CustomSeriesDot
-                                                                key={`activedot-lat-p90-${payload?.ratio}`}
+                                                                key={`activedot-lat-mean-${payload?.ratio}`}
                                                                 cx={cx}
                                                                 cy={cy}
                                                                 fill={payload?.fill || seriesColor(1)}
                                                                 stroke={payload?.fill || seriesColor(1)}
                                                                 shape={payload?.shape || 'circle'}
                                                                 r={5.5}
+                                                                strokeWidth={2}
+                                                            />
+                                                        );
+                                                    }}
+                                                    isAnimationActive={false}
+                                                />
+                                            )}
+                                            {latMetric !== 'itl' && visibleStats.includes('P90') && (
+                                                <Line
+                                                    type="monotone"
+                                                    dataKey="p90"
+                                                    name="P90"
+                                                    stroke={seriesColor(1)}
+                                                    strokeWidth={2.5}
+                                                    dot={(props) => {
+                                                        const { cx, cy, payload } = props;
+                                                        return (
+                                                            <CustomSeriesDot
+                                                                key={`dot-lat-p90-${payload?.ratio}`}
+                                                                cx={cx}
+                                                                cy={cy}
+                                                                fill={payload?.fill || seriesColor(1)}
+                                                                stroke={payload?.fill || seriesColor(1)}
+                                                                shape={payload?.shape || 'circle'}
+                                                                r={4.5}
+                                                            />
+                                                        );
+                                                    }}
+                                                    activeDot={(props) => {
+                                                        const { cx, cy, payload } = props;
+                                                        return (
+                                                            <CustomSeriesDot
+                                                                key={`activedot-lat-p90-${payload?.ratio}`}
+                                                                cx={cx}
+                                                                cy={cy}
+                                                                fill={payload?.fill || seriesColor(1)}
+                                                                stroke={payload?.fill || seriesColor(1)}
+                                                                shape={payload?.shape || 'circle'}
+                                                                r={6}
                                                                 strokeWidth={2}
                                                             />
                                                         );

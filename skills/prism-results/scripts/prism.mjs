@@ -17642,6 +17642,187 @@ var extractAcceleratorCount = (hardware) => {
   return 1;
 };
 
+// src/utils/topology.js
+var KNOWN_INFERENCE_TOOLS = /* @__PURE__ */ new Set([
+  "vllm",
+  "vllm-tpu",
+  "tgi",
+  "tensorrt",
+  "tensorrt_llm",
+  "trt-llm",
+  "sglang",
+  "ollama",
+  "maxtext",
+  "jetstream"
+]);
+var SERVING_ROLES = /* @__PURE__ */ new Set(["prefill", "decode", "aggregate", "aggregated", "prefill_decode", "replica"]);
+var posInt = (val) => {
+  if (val === null || val === void 0 || val === "") return null;
+  const n = typeof val === "number" ? val : Number(val);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.round(n);
+};
+function formatParallelism(par) {
+  if (!par || typeof par !== "object") return "";
+  const tp = posInt(par.tp ?? par.tp_size);
+  const pp = posInt(par.pp ?? par.pp_size);
+  const dp = posInt(par.dp ?? par.dp_local ?? par.dp_size);
+  const ep = posInt(par.ep ?? par.ep_size);
+  const parts = [];
+  if (tp !== null) parts.push(`TP${tp}`);
+  if (pp !== null && pp > 1) parts.push(`PP${pp}`);
+  if (dp !== null && dp > 1) parts.push(`DP${dp}`);
+  if (ep !== null && ep > 1) parts.push(`EP${ep}`);
+  return parts.join("\xB7");
+}
+var uniqueNonEmpty = (values) => {
+  const out = [];
+  for (const v of values) {
+    if (v && !out.includes(v)) out.push(v);
+  }
+  return out;
+};
+function extractStackTopology(stack) {
+  if (!Array.isArray(stack) || stack.length === 0) return null;
+  const engines = [];
+  for (const comp of stack) {
+    if (!comp || typeof comp !== "object") continue;
+    const std = comp.standardized || {};
+    const kind = String(std.kind || "").trim().toLowerCase();
+    const rawRole = String(std.role || "").trim().toLowerCase();
+    const tool = String(std.tool || "").trim().toLowerCase();
+    const isInference = kind === "inference_engine" || SERVING_ROLES.has(rawRole) || KNOWN_INFERENCE_TOOLS.has(tool);
+    if (!isInference) continue;
+    let role = "aggregate";
+    if (rawRole === "prefill") role = "prefill";
+    else if (rawRole === "decode") role = "decode";
+    else if (rawRole === "aggregate" || rawRole === "aggregated" || rawRole === "prefill_decode" || rawRole === "replica" || rawRole === "") role = "aggregate";
+    else role = rawRole;
+    const explicitReplicas = posInt(std.replicas);
+    const parObj = std.accelerator?.parallelism || std.parallelism || {};
+    const tp = posInt(parObj.tp ?? parObj.tp_size);
+    const pp = posInt(parObj.pp ?? parObj.pp_size);
+    const dp = posInt(parObj.dp ?? parObj.dp_local ?? parObj.dp_size);
+    const ep = posInt(parObj.ep ?? parObj.ep_size);
+    const parallelism = formatParallelism(parObj);
+    engines.push({
+      role,
+      replicas: explicitReplicas ?? 1,
+      hasExplicitReplicas: explicitReplicas !== null,
+      tp,
+      pp,
+      dp,
+      ep,
+      parallelism
+    });
+  }
+  if (engines.length === 0) return null;
+  const prefillComps = engines.filter((e) => e.role === "prefill");
+  const decodeComps = engines.filter((e) => e.role === "decode");
+  const aggComps = engines.filter((e) => e.role === "aggregate");
+  if (prefillComps.length > 0) {
+    const prefillReplicas = prefillComps.reduce((sum, e) => sum + e.replicas, 0);
+    const decodeReplicas = decodeComps.reduce((sum, e) => sum + e.replicas, 0);
+    const prefillTp = prefillComps.find((e) => e.tp !== null)?.tp ?? null;
+    const decodeTp = decodeComps.find((e) => e.tp !== null)?.tp ?? null;
+    const prefillPar = uniqueNonEmpty(prefillComps.map((e) => e.parallelism)).join("+") || null;
+    const decodePar = uniqueNonEmpty(decodeComps.map((e) => e.parallelism)).join("+") || null;
+    const pdRatio = decodeReplicas > 0 ? `${prefillReplicas}P${decodeReplicas}D` : `${prefillReplicas}P`;
+    const pdRatioColon = decodeReplicas > 0 ? `${prefillReplicas}:${decodeReplicas}` : `${prefillReplicas}:0`;
+    let parDetail = "";
+    if (prefillPar && decodePar) {
+      parDetail = prefillPar === decodePar ? ` (${prefillPar})` : ` (P: ${prefillPar}, D: ${decodePar})`;
+    } else if (prefillPar) {
+      parDetail = decodeReplicas > 0 ? ` (P: ${prefillPar})` : ` (${prefillPar})`;
+    } else if (decodePar) {
+      parDetail = ` (D: ${decodePar})`;
+    }
+    const roles = [
+      { type: "prefill", count: prefillReplicas, ...prefillTp !== null ? { tp: prefillTp } : {}, ...prefillPar ? { parallelism: prefillPar } : {} }
+    ];
+    if (decodeReplicas > 0) {
+      roles.push({ type: "decode", count: decodeReplicas, ...decodeTp !== null ? { tp: decodeTp } : {}, ...decodePar ? { parallelism: decodePar } : {} });
+    }
+    return {
+      mode: "disaggregated",
+      prefillReplicas,
+      decodeReplicas,
+      totalReplicas: prefillReplicas + decodeReplicas,
+      pdRatio,
+      pdRatioColon,
+      prefillTp,
+      decodeTp,
+      prefillParallelism: prefillPar,
+      decodeParallelism: decodePar,
+      tp: decodeTp ?? prefillTp,
+      roles,
+      summary: `Disaggregated \xB7 ${pdRatio}${parDetail}`
+    };
+  }
+  if (aggComps.length > 0) {
+    const totalReplicas2 = aggComps.reduce((sum, e) => sum + e.replicas, 0);
+    const anyExplicitReplicas2 = aggComps.some((e) => e.hasExplicitReplicas);
+    const firstTp2 = aggComps.find((e) => e.tp !== null)?.tp ?? null;
+    const uniquePars = uniqueNonEmpty(aggComps.map((e) => e.parallelism));
+    let detail = "";
+    if (aggComps.length > 1 && uniquePars.length > 1) {
+      detail = aggComps.map((e) => {
+        if (e.parallelism) return e.hasExplicitReplicas ? `${e.replicas}\xD7 ${e.parallelism}` : e.parallelism;
+        return e.hasExplicitReplicas ? `${e.replicas} ${e.replicas === 1 ? "replica" : "replicas"}` : null;
+      }).filter(Boolean).join(" + ");
+    } else {
+      const par2 = uniquePars[0] || "";
+      if (anyExplicitReplicas2 && par2) detail = `${totalReplicas2}\xD7 ${par2}`;
+      else if (par2) detail = par2;
+      else if (anyExplicitReplicas2) detail = `${totalReplicas2} ${totalReplicas2 === 1 ? "replica" : "replicas"}`;
+    }
+    return {
+      mode: "aggregated",
+      replicas: anyExplicitReplicas2 ? totalReplicas2 : null,
+      totalReplicas: totalReplicas2,
+      tp: firstTp2,
+      parallelism: uniquePars.join("+") || null,
+      roles: [
+        {
+          type: "aggregate",
+          count: totalReplicas2,
+          ...firstTp2 !== null ? { tp: firstTp2 } : {},
+          ...uniquePars.length ? { parallelism: uniquePars.join("+") } : {}
+        }
+      ],
+      summary: detail ? `Aggregated \xB7 ${detail}` : "Aggregated"
+    };
+  }
+  const totalReplicas = decodeComps.reduce((sum, e) => sum + e.replicas, 0);
+  const anyExplicitReplicas = decodeComps.some((e) => e.hasExplicitReplicas);
+  const firstTp = decodeComps.find((e) => e.tp !== null)?.tp ?? null;
+  const par = uniqueNonEmpty(decodeComps.map((e) => e.parallelism)).join("+") || null;
+  let summary = null;
+  if (anyExplicitReplicas && par) summary = `${totalReplicas}\xD7 ${par}`;
+  else if (par) summary = par;
+  else if (anyExplicitReplicas) summary = `${totalReplicas} ${totalReplicas === 1 ? "replica" : "replicas"}`;
+  return {
+    mode: "decode",
+    replicas: anyExplicitReplicas ? totalReplicas : null,
+    totalReplicas,
+    tp: firstTp,
+    parallelism: par,
+    roles: [
+      {
+        type: "decode",
+        count: totalReplicas,
+        ...firstTp !== null ? { tp: firstTp } : {},
+        ...par ? { parallelism: par } : {}
+      }
+    ],
+    summary
+  };
+}
+var PURE_TOPOLOGY_SEGMENT_RE = new RegExp(
+  "^(?:(?:\\d+\\s*:\\s*)?(?:\\d+\\s*P(?:[-_\\s]*TP\\d+)?(?:\\s+\\d+\\s*D(?:[-_\\s]*TP\\d+)?)?|\\d+\\s*P\\s*\\d+\\s*D(?:\\s*\\([^)]*\\))?|\\d+\\s*(?:\xD7|x)?\\s*TP\\d+(?:[\xB7\u2022](?:PP|DP|EP)\\d+)*|\\d+\\s+Nodes?\\s*\\(TP\\d+\\)|TP\\d+(?:[\xB7\u2022](?:PP|DP|EP)\\d+)*)(?:\\s*\\+\\s*(?:\\d+\\s*(?:\xD7|x)?\\s*)?TP\\d+)*)$",
+  "i"
+);
+
 // src/utils/benchmarkReportV02Parser.js
 var safeNum = (val) => {
   if (val === null || val === void 0) return null;
@@ -18191,7 +18372,8 @@ function parseReportV02(yamlText, filename) {
   const primaryComponent = stack.find((c) => c.standardized?.kind === "inference_engine") || stack.find((c) => ["vllm", "tgi", "tensorrt", "tensorrt_llm", "sglang", "ollama"].includes(String(c.standardized?.tool || "").toLowerCase())) || stack.find((c) => c.standardized?.role === "aggregate") || stack.find((c) => c.standardized?.role === "decode") || stack.find((c) => c.standardized?.role === "prefill") || stack[0] || {};
   const std = primaryComponent.standardized || {};
   const accel = std.accelerator || {};
-  const parallelism = accel.parallelism || {};
+  const parallelism = accel.parallelism || std.parallelism || {};
+  const topology = extractStackTopology(stack);
   const load2 = doc.scenario?.load?.standardized || {};
   const rawModel = std.model?.name || doc.scenario?.load?.native?.config?.server?.model_name;
   const modelVal = rawModel && rawModel !== "Unknown" && rawModel !== "Unknown Model" ? rawModel : "";
@@ -18204,8 +18386,9 @@ function parseReportV02(yamlText, filename) {
     model: modelVal,
     hardware: accelVal,
     acceleratorCount: accel.count ?? (extractAcceleratorCount(accelVal) > 1 ? extractAcceleratorCount(accelVal) : null),
-    tp: parallelism.tp ?? null,
-    role: std.role || "aggregate",
+    tp: parallelism.tp ?? topology?.tp ?? null,
+    role: topology?.mode === "disaggregated" ? "disaggregated" : std.role || "aggregate",
+    topology,
     inferenceTool: inferenceToolVal,
     inferenceToolVersion: inferenceToolVersionVal,
     harness: harnessVal,
@@ -18481,6 +18664,9 @@ function stageToEntry(stage) {
   const tags = normalizeTags(
     stage.tags || stage.payload?.tags || stage.metadata?.tags || stage.payload?.metadata?.tags
   );
+  const topology = scenario.topology || (stage.rawReport?.scenario?.stack ? extractStackTopology(stage.rawReport.scenario.stack) : null);
+  const isDisaggregated = topology?.mode === "disaggregated";
+  const isAggregated = topology?.mode === "aggregated";
   return createEntry({
     payload: stage.payload || null,
     forked_from: stage.forked_from || stage.payload?.forked_from || null,
@@ -18519,6 +18705,14 @@ function stageToEntry(stage) {
     agent_provenance: stage.agent_provenance || stage.payload?.agent_provenance || null,
     pii_scrub_summary: stage.pii_scrub_summary || stage.payload?.pii_scrub_summary || null,
     // Hoist key metrics to root for Chart compatibility
+    ...isDisaggregated ? {
+      architecture: "disaggregated",
+      pd_ratio: topology.pdRatioColon || topology.pdRatio
+    } : isAggregated ? {
+      architecture: "aggregated",
+      pd_ratio: "Aggregated"
+    } : {},
+    ...topology?.summary ? { topology: topology.summary } : {},
     time_per_output_token: performance.tpotMean ?? null,
     tpot: performance.tpotMean ?? null,
     ntpot: performance.ntpotMean ?? performance.tpotMean ?? null,
@@ -18549,7 +18743,19 @@ function stageToEntry(stage) {
       precision: "",
       timestamp: ts,
       tp: scenario.tp || 1,
-      architecture: scenario.role || "aggregate",
+      architecture: isDisaggregated ? "disaggregated" : scenario.role || "aggregate",
+      ...topology ? { topology } : {},
+      ...isDisaggregated ? {
+        pd_ratio: topology.pdRatioColon || topology.pdRatio,
+        ...topology.prefillReplicas > 0 ? { prefill_node_count: topology.prefillReplicas } : {},
+        ...topology.decodeReplicas > 0 ? { decode_node_count: topology.decodeReplicas } : {},
+        ...topology.prefillTp !== null ? { prefill_tp: topology.prefillTp } : {},
+        ...topology.decodeTp !== null ? { decode_tp: topology.decodeTp } : {},
+        ...topology.roles?.length ? { roles: topology.roles } : {}
+      } : isAggregated ? {
+        pd_ratio: "Aggregated",
+        ...topology.replicas ? { node_count: topology.replicas } : {}
+      } : {},
       components: components || [],
       tags,
       stage_index: stage.prism_stage_index !== void 0 && stage.prism_stage_index !== null ? stage.prism_stage_index : stage.stageIndex !== void 0 && stage.stageIndex !== null ? stage.stageIndex : null,

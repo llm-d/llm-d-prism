@@ -21,6 +21,7 @@
 import React, { useId, useMemo, useState } from 'react';
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip } from 'recharts';
 import { Activity, LayoutDashboard, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { splitTopologySummary, stripTopologyFromSeriesName } from '../../utils/topology';
 import {
     Badge,
     Button,
@@ -480,8 +481,19 @@ export function AddToDashboardDialog({ isOpen, onClose, curveIds, pending = 0, s
 function WatchTooltip({ active, payload, whenOf = fmtDay }) {
     if (!active || !payload?.length) return null;
     const p = payload[0].payload;
+    const topo = splitTopologySummary(p.topology);
+    const setupLine = topo ? stripTopologyFromSeriesName(p.setup || p.title, { allowEmpty: true }) : p.setup || p.title;
+    const metaLines = [setupLine, topo?.modeLabel, topo?.detail].filter(Boolean);
+    const subtitle =
+        metaLines.length > 0 ? (
+            <div className="space-y-0.5">
+                {metaLines.map((line, i) => (
+                    <div key={i}>{line}</div>
+                ))}
+            </div>
+        ) : undefined;
     return (
-        <ChartTooltip title={whenOf(p.ts)} subtitle={p.setup || p.title}>
+        <ChartTooltip title={whenOf(p.ts)} subtitle={subtitle}>
             <ChartTooltipRow color={p.regressed ? CHART_STATUS.critical : seriesColor(0)} label="vs. baseline" value={fmtPct(p.delta)} />
             <ChartTooltipRow label={p.conc != null ? `Output at c=${p.conc}` : 'Output throughput'} value={fmtTput(p.value)} unit=" tok/s" />
             {p.ttft != null && (
