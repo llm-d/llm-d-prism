@@ -18081,7 +18081,6 @@ var TIME_SERIES_LABELS = {
   power_consumption: "Power Consumption"
 };
 var humanizeMetricKey = (key) => key.replace(/^vllm_/, "").replace(/^epp_/, "EPP ").replace(/_perc$/, "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
-var PORTION_UNITS = /* @__PURE__ */ new Set(["percent", "fraction"]);
 var extractTimeSeries = (obs) => {
   if (!obs || typeof obs !== "object") return null;
   const comps = obs.components;
@@ -18114,16 +18113,16 @@ var extractTimeSeries = (obs) => {
   const out = {};
   for (const [field, entry] of fields) {
     const { units, unitsConflict, raw } = entry;
-    const isPortion = !unitsConflict && typeof units === "string" && PORTION_UNITS.has(units.toLowerCase());
+    const isFraction = !unitsConflict && typeof units === "string" && units.toLowerCase() === "fraction";
     const allPoints = raw.flatMap((r) => r.parsed);
-    const scale = isPortion && allPoints.every((p) => p.value <= 1) ? 100 : 1;
+    const scale = isFraction && allPoints.every((p) => p.value <= 1) ? 100 : 1;
     const t0 = raw.reduce((earliest, r) => Math.min(earliest, r.parsed[0].t), Infinity);
     out[field] = {
       label: TIME_SERIES_LABELS[field] || humanizeMetricKey(field),
       // Only claim percent when the values were actually rescaled: a
       // fraction series holding one >1 glitch sample stays a fraction
       // rather than being labelled "%" while reading ~0.
-      units: isPortion && scale === 100 ? "percent" : units,
+      units: scale === 100 ? "percent" : units,
       // Components disagreed on units, so the caller must not co-plot
       // them on one axis under a single label.
       ...unitsConflict ? { unitsConflict: true } : {},
