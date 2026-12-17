@@ -17,6 +17,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
+import { isCliDeviceFlowEnabled, sanitizeOrigin } from '../../cliAuth.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -26,31 +27,81 @@ export const SKILL_MD_PATH = path.join(SKILL_ROOT_DIR, 'SKILL.md');
 export const CLI_BUNDLE_PATH = path.join(SKILL_ROOT_DIR, 'scripts/prism.mjs');
 export const EXAMPLE_MANIFEST_PATH = path.join(SKILL_ROOT_DIR, 'examples/experiment.yaml');
 
-/**
- * Resolves the public base URL of the Prism server from environment or request headers.
- */
-export function resolveBaseUrl(req: Request): string {
-    const envUrl = process.env.PRISM_PUBLIC_URL || process.env.PUBLIC_URL;
-    if (envUrl && envUrl.trim()) {
-        return envUrl.trim().replace(/\/+$/, '');
+export const DEFAULT_PUBLIC_BASE_URL = 'https://prism.llm-d.ai';
+
+function getConfiguredPublicUrl(): string {
+    const envUrl = (process.env.PRISM_PUBLIC_URL || process.env.PUBLIC_URL || '').trim();
+    if (!envUrl) {
+        return '';
     }
-
-    const rawProto = (req.headers?.['x-forwarded-proto'] as string | undefined) || req.protocol || 'https';
-    const proto = String(rawProto).split(',')[0].trim() || 'https';
-
-    const rawHost =
-        (req.headers?.['x-forwarded-host'] as string | undefined) ||
-        (typeof req.get === 'function' ? req.get('host') : undefined) ||
-        (req.headers?.host as string | undefined) ||
-        'prism.llm-d.ai';
-    const host = String(rawHost).split(',')[0].trim() || 'prism.llm-d.ai';
-
-    return `${proto}://${host}`;
+    try {
+        const parsed = new URL(envUrl);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+            const pathname = parsed.pathname.replace(/\/+$/, '');
+            return `${parsed.origin}${pathname}`;
+        }
+    } catch {
+        // Ignore invalid configured URL and fall back safely.
+    }
+    return '';
 }
 
+function setDynamicDocCacheHeaders(res: Response): void {
+    if (getConfiguredPublicUrl()) {
+        res.setHeader('Cache-Control', 'public, max-age=300');
+    } else {
+        res.setHeader('Cache-Control', 'private, max-age=300');
+        res.setHeader('Vary', 'Host');
+    }
+}
+
+/**
+ * Resolves the public base URL of the Prism server from environment or sanitized
+ * Express request origin (`req.protocol` + `Host`), never trusting raw leftmost
+ * `X-Forwarded-Host`. Falls back safely to `https://prism.llm-d.ai`.
+ */
+export function resolveBaseUrl(req: Request): string {
+    const configured = getConfiguredPublicUrl();
+    if (configured) {
+        return configured;
+    }
+
+    let proto = '';
+    if (typeof req.protocol === 'string' && req.protocol.trim()) {
+        proto = req.protocol.trim().toLowerCase();
+    } else {
+        const rawXfp = req.headers?.['x-forwarded-proto'];
+        const xfpStr = Array.isArray(rawXfp) ? rawXfp[rawXfp.length - 1] : rawXfp;
+        if (typeof xfpStr === 'string' && xfpStr.trim()) {
+            const parts = xfpStr.split(',').map(p => p.trim().toLowerCase()).filter(Boolean);
+            proto = parts[parts.length - 1] || '';
+        } else {
+            proto = 'https';
+        }
+    }
+
+    const rawHost =
+        (typeof req.get === 'function' ? req.get('host') : undefined) ??
+        req.headers?.host;
+    const host = Array.isArray(rawHost)
+        ? (rawHost.length === 1 ? String(rawHost[0] || '') : '')
+        : (typeof rawHost === 'string' ? rawHost : '');
+
+    return sanitizeOrigin(proto, host) || DEFAULT_PUBLIC_BASE_URL;
+}
+
+const sha256Cache = new Map<string, { mtimeMs: number; size: number; hash: string }>();
+
 function computeFileSha256(filePath: string): string {
+    const stat = fs.statSync(filePath);
+    const cached = sha256Cache.get(filePath);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+        return cached.hash;
+    }
     const buf = fs.readFileSync(filePath);
-    return crypto.createHash('sha256').update(buf).digest('hex');
+    const hash = crypto.createHash('sha256').update(buf).digest('hex');
+    sha256Cache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, hash });
+    return hash;
 }
 
 function injectZeroCloneBootstrapSection(rawMarkdown: string, baseUrl: string): string {
@@ -58,9 +109,9 @@ function injectZeroCloneBootstrapSection(rawMarkdown: string, baseUrl: string): 
         `> **Zero-Clone Remote Bootstrap (Served by \`${baseUrl}\`)**`,
         `> You do **not** need a local git clone of \`llm-d-prism\` to use this skill. Download the standalone zero-install CLI bundle directly from this Prism instance:`,
         `> \`\`\`bash`,
-        `> curl -fsSL ${baseUrl}/api/results/agent/prism.mjs -o /tmp/prism.mjs && chmod +x /tmp/prism.mjs`,
+        `> mkdir -p -m 700 "$HOME/.cache/prism" && curl -fsSL ${baseUrl}/api/results/agent/prism.mjs -o "$HOME/.cache/prism/prism.mjs" && chmod 700 "$HOME/.cache/prism/prism.mjs"`,
         `> export PRISM_API_URL="${baseUrl}"`,
-        `> node /tmp/prism.mjs <command> [flags]`,
+        `> node "$HOME/.cache/prism/prism.mjs" <command> [flags]`,
         `> \`\`\``,
         `> Or install the full skill bundle (\`SKILL.md\`, \`scripts/prism.mjs\`, \`examples/experiment.yaml\`) in one command:`,
         `> \`\`\`bash`,
@@ -87,6 +138,7 @@ export function getAgentToolingManifestHandler(req: Request, res: Response) {
     try {
         const baseUrl = resolveBaseUrl(req);
         const prismMjsSha256 = fs.existsSync(CLI_BUNDLE_PATH) ? computeFileSha256(CLI_BUNDLE_PATH) : null;
+        setDynamicDocCacheHeaders(res);
 
         return res.status(200).json({
             name: 'prism-results',
@@ -98,12 +150,21 @@ export function getAgentToolingManifestHandler(req: Request, res: Response) {
                 exampleManifest: `${baseUrl}/api/results/agent/experiment.yaml`,
                 installScript: `${baseUrl}/api/results/agent/install.sh`
             },
+            auth: {
+                method: 'github-device-flow',
+                deviceFlowEnabled: isCliDeviceFlowEnabled(),
+                githubClientId: (process.env.GITHUB_CLIENT_ID || '').trim() || null,
+                configEndpoint: `${baseUrl}/api/auth/cli/config`,
+                exchangeEndpoint: `${baseUrl}/api/auth/cli/exchange`,
+                meEndpoint: `${baseUrl}/api/auth/cli/me`,
+                revokeEndpoint: `${baseUrl}/api/auth/cli/revoke`
+            },
             sha256: {
                 prismMjs: prismMjsSha256
             },
             quickStart: {
                 agentPrompt: `Read ${baseUrl}/api/results/agent/SKILL.md and submit my benchmarks in ./results to Prism.`,
-                zeroCloneCli: `curl -fsSL ${baseUrl}/api/results/agent/prism.mjs -o /tmp/prism.mjs && PRISM_API_URL=${baseUrl} node /tmp/prism.mjs --help`,
+                zeroCloneCli: `mkdir -p -m 700 "$HOME/.cache/prism" && curl -fsSL ${baseUrl}/api/results/agent/prism.mjs -o "$HOME/.cache/prism/prism.mjs" && chmod 700 "$HOME/.cache/prism/prism.mjs" && PRISM_API_URL=${baseUrl} node "$HOME/.cache/prism/prism.mjs" --help`,
                 installSkill: `curl -fsSL ${baseUrl}/api/results/agent/install.sh | bash`
             }
         });
@@ -129,7 +190,7 @@ export function getAgentSkillMdHandler(req: Request, res: Response) {
         const enrichedSkillMd = injectZeroCloneBootstrapSection(rawSkillMd, baseUrl);
 
         res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
-        res.setHeader('Cache-Control', 'public, max-age=300');
+        setDynamicDocCacheHeaders(res);
         return res.status(200).send(enrichedSkillMd);
     } catch (error: unknown) {
         const details = error instanceof Error ? error.message : String(error);
@@ -200,24 +261,32 @@ export function getAgentInstallScriptHandler(req: Request, res: Response) {
             `EXPECTED_SHA256="${expectedSha256}"`,
             '',
             'mkdir -p "$SKILL_DIR/scripts" "$SKILL_DIR/examples"',
+            'chmod 700 "$SKILL_DIR"',
             '',
             'echo "Downloading Prism Results Store Agent Skill from $BASE_URL ..."',
             'curl -fsSL "$BASE_URL/api/results/agent/SKILL.md" -o "$SKILL_DIR/SKILL.md"',
             'curl -fsSL "$BASE_URL/api/results/agent/prism.mjs" -o "$SKILL_DIR/scripts/prism.mjs"',
             'curl -fsSL "$BASE_URL/api/results/agent/experiment.yaml" -o "$SKILL_DIR/examples/experiment.yaml"',
             '',
-            'chmod +x "$SKILL_DIR/scripts/prism.mjs"',
+            'chmod 700 "$SKILL_DIR" "$SKILL_DIR/scripts/prism.mjs"',
             '',
             'if [ -n "$EXPECTED_SHA256" ]; then',
             '  if command -v sha256sum >/dev/null 2>&1; then',
             '    ACTUAL_SHA256="$(sha256sum "$SKILL_DIR/scripts/prism.mjs" | awk \'{print $1}\')"',
             '  elif command -v shasum >/dev/null 2>&1; then',
             '    ACTUAL_SHA256="$(shasum -a 256 "$SKILL_DIR/scripts/prism.mjs" | awk \'{print $1}\')"',
+            '  elif command -v openssl >/dev/null 2>&1; then',
+            '    ACTUAL_SHA256="$(openssl dgst -sha256 "$SKILL_DIR/scripts/prism.mjs" | awk \'{print $NF}\')"',
+            '  elif command -v node >/dev/null 2>&1; then',
+            '    ACTUAL_SHA256="$(node -e \'const fs=require("fs"),c=require("crypto");process.stdout.write(c.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));\' "$SKILL_DIR/scripts/prism.mjs")"',
             '  else',
-            '    ACTUAL_SHA256="$EXPECTED_SHA256"',
+            '    echo "ERROR: No SHA-256 verification tool found (tried sha256sum, shasum, openssl, node); refusing to install unverified prism.mjs." >&2',
+            '    rm -f "$SKILL_DIR/scripts/prism.mjs"',
+            '    exit 1',
             '  fi',
             '  if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then',
             '    echo "ERROR: SHA-256 mismatch for prism.mjs (expected $EXPECTED_SHA256, got $ACTUAL_SHA256)" >&2',
+            '    rm -f "$SKILL_DIR/scripts/prism.mjs"',
             '    exit 1',
             '  fi',
             'fi',
@@ -240,7 +309,7 @@ export function getAgentInstallScriptHandler(req: Request, res: Response) {
         ].join('\n');
 
         res.setHeader('Content-Type', 'text/x-shellscript; charset=utf-8');
-        res.setHeader('Cache-Control', 'public, max-age=300');
+        setDynamicDocCacheHeaders(res);
         return res.status(200).send(script);
     } catch (error: unknown) {
         const details = error instanceof Error ? error.message : String(error);
@@ -271,7 +340,7 @@ export function getLlmsTxtHandler(req: Request, res: Response) {
         ].join('\n');
 
         res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-        res.setHeader('Cache-Control', 'public, max-age=300');
+        setDynamicDocCacheHeaders(res);
         return res.status(200).send(content);
     } catch (error: unknown) {
         const details = error instanceof Error ? error.message : String(error);

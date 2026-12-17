@@ -15,6 +15,7 @@
 import { Request, Response } from 'express';
 import crypto from 'crypto';
 import { validateGitHubToken } from '../../oauth.ts';
+import { resolveRequestIdentity } from '../../cliAuth.ts';
 import { isPlaygroundMode } from '../../iam.ts';
 import { writeResult, deleteResult } from '../gcs.ts';
 import { getResultsStoreBucket } from '../../buckets.js';
@@ -37,7 +38,7 @@ export interface ResultsSubmitResponse {
  *
  * Submits a benchmark result bundle to the active results store.
  *
- * - **Headers:** `X-Prism-Github-Token: <access_token>` (required, optional in playground mode)
+ * - **Headers:** `Authorization: Bearer prism_cli_v1...` or `X-Prism-Github-Token: <access_token>` (required, optional in playground mode)
  * - **Authorization Rules:** Only allowlisted contributors (with role `user` or `admin`) can submit benchmark results (bypassed in playground mode).
  * - **Request Format:** A JSON object representing the benchmark run upload payload matching the `PrismResultPayload` interface (see api.ts).
  * - **Response Format:** A JSON object confirming the submission status. All internal IDs (including top-level `runId` and nested entry `run_id`s) are regenerated on the server to prevent ID collisions. The response includes the new server-generated `runId`, the client-supplied `oldRunId` (if one was sent), the final promoted state (`submitted_pending_review`), and a success message.
@@ -52,7 +53,6 @@ export async function submitResultsHandler(
     }
 
     // 1. Authenticate user
-    const token = req.headers['x-prism-github-token'] as string | undefined;
     let username = 'anonymous';
     let permission = 'none';
 
@@ -62,17 +62,19 @@ export async function submitResultsHandler(
             username = uploadData.github_author.username.trim() || 'anonymous';
         }
     } else {
-        if (!token) {
-            return res.status(401).json({ error: 'Authentication required. Missing session token.' });
-        }
-
+        let authResult;
         try {
-            const authResult = await validateGitHubToken(token);
-            username = authResult.username;
-            permission = authResult.permission;
+            authResult = await resolveRequestIdentity(req, validateGitHubToken);
         } catch (e: unknown) {
             return res.status(401).json({ error: 'Invalid or expired session token.', details: e instanceof Error ? e.message : String(e) });
         }
+
+        if (!authResult) {
+            return res.status(401).json({ error: 'Authentication required. Missing session token.' });
+        }
+
+        username = authResult.username;
+        permission = authResult.permission;
 
         // 2. Authorization check
         if (permission !== 'user' && permission !== 'admin') {

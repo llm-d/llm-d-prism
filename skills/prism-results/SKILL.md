@@ -16,15 +16,15 @@ You do **not** need a local git clone of `llm-d-prism`. Any Prism server serves 
 # 1. One-line install into ~/.gemini/skills/prism-results:
 curl -fsSL https://prism.llm-d.ai/api/results/agent/install.sh | bash
 
-# 2. Or download only the standalone single-file CLI (~320 KB, Node >= 20, zero npm install):
-curl -fsSL https://prism.llm-d.ai/api/results/agent/prism.mjs -o /tmp/prism.mjs && chmod +x /tmp/prism.mjs
-node /tmp/prism.mjs <command> [flags]
+# 2. Or download only the standalone single-file CLI (~320 KB, Node >= 20, zero npm install) into a user-private 0700 directory:
+mkdir -p -m 700 "$HOME/.cache/prism" && curl -fsSL https://prism.llm-d.ai/api/results/agent/prism.mjs -o "$HOME/.cache/prism/prism.mjs" && chmod 700 "$HOME/.cache/prism/prism.mjs"
+node "$HOME/.cache/prism/prism.mjs" <command> [flags]
 ```
 
 | Hosted Endpoint | Description |
 | :--- | :--- |
 | `GET /llms.txt` | Standard `llms.txt` discovery index for AI agents |
-| `GET /api/results/agent` (or `/.well-known/agent.json`, `/.well-known/skills/index.json`) | JSON discovery manifest (`endpoints`, `sha256.prismMjs`, `quickStart` recipes) |
+| `GET /api/results/agent` (or `/.well-known/agent.json`, `/.well-known/skills/index.json`) | JSON discovery manifest (`endpoints`, `auth`, `sha256.prismMjs`, `quickStart` recipes) |
 | `GET /api/results/agent/SKILL.md` (or `/SKILL.md`, `/.well-known/skills/prism-results/SKILL.md`) | Live `SKILL.md` with host-specific zero-clone bootstrap header |
 | `GET /api/results/agent/prism.mjs` | Standalone bundled CLI (`X-Prism-CLI-SHA256` integrity header) |
 | `GET /api/results/agent/experiment.yaml` | Reference multi-arm `experiment.yaml` manifest |
@@ -43,10 +43,35 @@ Or via npm scripts during development:
 npm run prism -- <command> [flags]
 ```
 
+### Authentication (GitHub OAuth Device Flow & Scoped Prism CLI Tokens)
+Prism CLI authenticates via **GitHub OAuth Device Flow (`prism login`)**, exchanging a short-lived GitHub App user token (`ghu_...`) **once** at `POST /api/auth/cli/exchange` for a short-lived, origin-bound **Prism CLI Bearer token** (`Authorization: Bearer prism_cli_v1.<payload>.<sig>`). The GitHub token is immediately discarded server-side, and the scoped Prism token is stored per-origin with `0600` permissions in `~/.config/prism/auth.json` (overridable via `PRISM_AUTH_FILE` or `XDG_CONFIG_HOME`).
+
+- **Non-Blocking 2-Step Agent Login Flow (Recommended for AI Agents)**:
+  Because agent shells enforce command timeouts and cannot open a browser on the human's behalf, always split login into two non-blocking commands:
+  1. **Start Device Flow** (persists the pending device code in `~/.config/prism/pending-login.json` with `0600` permissions keyed by origin so `device_code` never travels on CLI argv, and returns immediately with `verificationUri`, `userCode`, and `pendingFile`):
+     ```bash
+     node skills/prism-results/scripts/prism.mjs login --start --json
+     ```
+  2. **Present `verificationUri` and `userCode` to the human user** and wait for them to confirm they completed authorization in their browser.
+  3. **Complete & Exchange** (reads and removes the pending device code from `~/.config/prism/pending-login.json` without passing the device code on CLI argv, polls GitHub, exchanges once for `prism_cli_v1.*`, and saves to `~/.config/prism/auth.json` with `0600` permissions):
+     ```bash
+     node skills/prism-results/scripts/prism.mjs login --complete --json
+     ```
+- **Interactive Human Login, Status & Revocation**:
+  - `prism login`: Single-command interactive Device Flow (prints URL + code and waits until authorized).
+  - `prism whoami --json`: Verifies active identity, role (`user`/`admin`), auth source, and token expiry against `GET /api/auth/cli/me`.
+  - `prism logout --json`: Revokes the active token server-side (`POST /api/auth/cli/revoke`) and removes the target origin entry from `~/.config/prism/auth.json`.
+- **Credential Precedence & Security Guardrails**:
+  1. **`PRISM_TOKEN`**: Recommended for headless CI/automation (`Authorization: Bearer <token>`). For `prism_cli_v1.*` tokens, the CLI verifies the token's `aud` claim against the target `apiUrl` origin before sending and fails closed (`TOKEN_AUDIENCE_MISMATCH`) on mismatch.
+  2. **Stored per-origin session**: `~/.config/prism/auth.json` (`0600` permissions, populated by `prism login`, sent as `Authorization: Bearer <token>`).
+  3. **`PRISM_GITHUB_TOKEN`** *(deprecated)*: Kept only for backward compatibility with legacy CI scripts (emits a deprecation warning on `stderr`).
+  - **`GITHUB_TOKEN` and `gh auth token` are NEVER read, executed, or forwarded.**
+  - Auth headers are never sent over plaintext `http://` (except `localhost`/`127.0.0.1`/`[::1]`, unless `--allow-insecure-http` is explicitly passed), automatic HTTP redirects are disabled, and both `prism_cli_v1.*` tokens and `device_code` values are automatically scrubbed to `[REDACTED_SECRET]` by `prism scrub` and in `issueReport` diagnostics.
+
 ### Deterministic Exit Codes
 Always pass `--json` when invoking `prism` programmatically:
 - **`0` (`SUCCESS`)**: Command succeeded.
-- **`1` (`RUNTIME_OR_AUTH_ERROR`)**: Missing/expired GitHub token, `403 Forbidden`, or network/API error.
+- **`1` (`RUNTIME_OR_AUTH_ERROR`)**: Missing/expired Prism CLI token (run `prism login`), `403 Forbidden`, or network/API error.
 - **`2` (`PREFLIGHT_OR_SIGNOFF_FAILED`)**: Local preflight validation failed, `--strict` PII check found redactions, or mandatory human DCO/contribution sign-off (`--dco-signoff` + `--yes-user-approved`) was not provided. **Zero network writes occurred.**
 - **`3` (`PARTIAL_BATCH_FAILURE`)**: Preflight validation passed, but $k < N$ arms in a multi-arm campaign failed during network upload. Inspect `succeededRunIds` and `failedArms`.
 
@@ -86,7 +111,7 @@ node skills/prism-results/scripts/prism.mjs scrub ./benchmark_sweep --json
 ```
 
 **Always inspect `piiReport`** in the JSON output to verify that:
-- `secret`: `HF_TOKEN`, `GITHUB_TOKEN`, `ghp_*`, `AIza*`, `AKIA*`, `sk-*`, `Bearer` tokens, PEM private keys, and secret-named YAML/env keys are redacted to `[REDACTED_SECRET]`.
+- `secret`: `prism_cli_v1.*` tokens, `prism_token` and `device_code` keys, `HF_TOKEN`, `GITHUB_TOKEN`, `ghp_*`, `AIza*`, `AKIA*`, `sk-*`, `Bearer` tokens, PEM private keys, and secret-named YAML/env keys are redacted to `[REDACTED_SECRET]`.
 - `home_path`: Personal paths (`/Users/<user>/...`, `/home/<user>/...`, `/google/src/cloud/<user>/...`) are normalized to `$HOME/` or `$WORKSPACE/`.
 - `internal_host` & `private_ip`: Internal corporate FQDNs (`*.corp.google.com`, `*.c.googlers.com`, `*.internal`, `*.svc.cluster.local`) and RFC1918 private IPs (`10.x.x.x`, `172.16-31.x.x`, `192.168.x.x`) are redacted.
 - `email`: Non-attribution email addresses are redacted to `[REDACTED_EMAIL]`.
@@ -127,7 +152,7 @@ node skills/prism-results/scripts/prism.mjs submit \
   --json
 ```
 
-- **Authentication Token Cascade**: Automatically resolves `PRISM_GITHUB_TOKEN` $\rightarrow$ `GITHUB_TOKEN` $\rightarrow$ `gh auth token`.
+- **Authentication**: Resolves `PRISM_TOKEN` (audience-checked against target `apiUrl`) $\rightarrow$ per-origin `~/.config/prism/auth.json` (`0600`, from `prism login`) sent as `Authorization: Bearer prism_cli_v1...` (with deprecated `PRISM_GITHUB_TOKEN` kept only for backward compatibility). `GITHUB_TOKEN` and `gh auth token` are **never** read or forwarded. Run `prism whoami --json` to verify your session beforehand, or run the 2-step `prism login --start --json` / `prism login --complete --json` flow if unauthenticated.
 - **Two-Pass Baseline Linking**: Uploads the arm marked `is_baseline: true` first, captures its server-assigned `runId`, and sets `baseline_run_id` on all remaining arms in the campaign.
 - **Direct-Publish Fallback**: When `--target-state public` (or `--publish`) or `promoted` is requested by an admin user, requests single-pass publishing on `POST /api/results?targetState=public` and automatically chains `POST /api/results/:runId/review` if connected to an older backend.
 
@@ -158,6 +183,9 @@ Whenever any `prism` command returns a non-zero exit code (`exitCode !== 0`) due
 
 | Command | Example | Description |
 | :--- | :--- | :--- |
+| `login` | `prism login --start --json` / `prism login --complete --json` | Authenticate via GitHub OAuth Device Flow (interactive `prism login` or 2-step non-blocking agent flow using `~/.config/prism/pending-login.json`) and save a scoped `prism_cli_v1.*` token (`0600`) to `~/.config/prism/auth.json`. |
+| `whoami` | `prism whoami --json` | Inspect active Prism identity, permission level, auth source, and token expiry (`GET /api/auth/cli/me`). |
+| `logout` | `prism logout --json` | Revoke the active Prism CLI token server-side (`POST /api/auth/cli/revoke`) and remove the origin's entry from `~/.config/prism/auth.json`. |
 | `init <dir>` | `prism init ./runs --target-state unlisted -o ./runs/experiment.yaml --json` | Discover arms, infer metadata, scrub PII, and write `experiment.yaml` (`--label`, `--dco-signoff`). |
 | `scrub <dirOrFile>` | `prism scrub ./runs --in-place --strict --json` | Redact secrets/PII across reports, manifests, and configs. |
 | `validate [dir]` | `prism validate -f experiment.yaml --drop-failed-stages --json` | Offline 3-tier resolution, PII scrub check, and schema validation. |

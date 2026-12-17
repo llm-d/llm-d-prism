@@ -21,7 +21,7 @@
  */
 
 const EXPLICIT_SENSITIVE_KEY_PATTERN =
-    /(?:^|_|-)(?:secret|password|passwd|api_key|apikey|access_key|private_key|credentials|authorization|cookie|hf_token|access_token|refresh_token|client_secret|secret_key|auth_token|bearer_token|aws_secret_access_key|openai_api_key|github_token|gitlab_token|id_token|session_token|oauth_token)(?:$|_|-)/i;
+    /(?:^|_|-)(?:secret|password|passwd|api_key|apikey|access_key|private_key|credentials|authorization|cookie|hf_token|access_token|refresh_token|client_secret|secret_key|auth_token|bearer_token|aws_secret_access_key|openai_api_key|github_token|gitlab_token|id_token|session_token|oauth_token|prism_token|prism_github_token|device_code)(?:$|_|-)/i;
 
 const GENERIC_TOKEN_KEY_PATTERN = /(?:^|_|-)(?:token)(?:$|_|-)/i;
 
@@ -139,6 +139,15 @@ export function scrubTextPii(text, options = {}) {
         return '[REDACTED_SECRET]';
     });
 
+    // 1c-2. Prism CLI tokens (prism_cli_v1.<payload>.<sig>)
+    current = current.replace(
+        /(?<![A-Za-z0-9])prism_cli_v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?![A-Za-z0-9_-])/g,
+        (match) => {
+            recordMatch('secret', match);
+            return '[REDACTED_SECRET]';
+        }
+    );
+
     // 1d. GitLab tokens (glpat-)
     current = current.replace(/\bglpat-[A-Za-z0-9\-_]{20,}\b/g, (match) => {
         recordMatch('secret', match);
@@ -176,9 +185,9 @@ export function scrubTextPii(text, options = {}) {
         }
     );
 
-    // 1i. Inline key-value secret assignments in YAML / env / CLI flags
+    // 1i. Inline key-value secret assignments in YAML / JSON / env / CLI flags
     current = current.replace(
-        /((?:HF_TOKEN|GITHUB_TOKEN|API_KEY|SECRET_KEY|ACCESS_TOKEN|PASSWORD|PRIVATE_KEY|AWS_SECRET_ACCESS_KEY|OPENAI_API_KEY)\s*[:=]\s*["']?)([^\s"'\n&]+)(["']?)/gi,
+        /((?:HF_TOKEN|GITHUB_TOKEN|PRISM_TOKEN|PRISM_GITHUB_TOKEN|PRISM_CLI_TOKEN_SECRET|GITHUB_CLIENT_SECRET|DEVICE_CODE|API_KEY|SECRET_KEY|ACCESS_TOKEN|PASSWORD|PRIVATE_KEY|AWS_SECRET_ACCESS_KEY|OPENAI_API_KEY)["']?\s*[:=]\s*["']?)([^\s"'\n&,}\]]+)(["']?)/gi,
         (match, prefix, secretVal, suffix) => {
             if (secretVal === '[REDACTED_SECRET]' || secretVal === '[REDACTED_PRIVATE_KEY]') {
                 return match;
