@@ -4,6 +4,7 @@ on:
     types: [created]
 
 permissions:
+  contents: write
   issues: write
   pull-requests: write
   # /lgtm binds the label to the head commit with a commit status
@@ -11,4 +12,28 @@ permissions:
 
 jobs:
   prow:
-    uses: llm-d/llm-d-infra/.github/workflows/reusable-prow-commands.yaml@main
+    runs-on: ubuntu-latest
+    steps:
+      # Inline rather than calling llm-d-infra's reusable-prow-commands.yaml
+      # because reusable workflow permissions cap GITHUB_TOKEN without statuses: write.
+      - uses: jpmcb/prow-github-actions@v3.5.0
+        with:
+          github-token: "${{ secrets.GITHUB_TOKEN }}"
+          merge-method: squash
+          prow-commands: |
+            /assign
+            /unassign
+            /approve
+            /retitle
+            /area
+            /kind
+            /priority
+            /remove
+            /lgtm
+            /close
+            /reopen
+            /lock
+            /milestone
+            /hold
+            /cc
+            /uncc
