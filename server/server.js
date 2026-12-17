@@ -22,6 +22,7 @@ import rateLimit from 'express-rate-limit';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { oauthRouter, validateGitHubToken } from './oauth.ts';
+import { isPrismCliToken, resolveRequestIdentity } from './cliAuth.ts';
 import { isPlaygroundMode } from './iam.ts';
 import { resultsRouter } from './results/index.ts';
 import { avatarRouter } from './avatar.ts';
@@ -48,25 +49,36 @@ const LOCAL_DIR = path.resolve(
 const app = express();
 const port = process.env.PORT || 3000;
 
+// Trust the first proxy (Cloud Run Load Balancer) to properly resolve X-Forwarded-For & X-Forwarded-Proto
+app.set('trust proxy', 1);
+
 // Enable gzip compression
 app.use(compression());
+
+// Dedicated strict rate limit and tight JSON body cap for authentication endpoints
+const authLimiter = rateLimit({
+    windowMs: 1 * 60 * 1000, // 1 minute
+    max: parseInt(process.env.PRISM_AUTH_RATE_LIMIT_MAX || '', 10) || (process.env.NODE_ENV === 'production' ? 30 : 300),
+    standardHeaders: true,
+    legacyHeaders: false,
+});
+app.use('/api/auth', authLimiter, express.json({ limit: '16kb' }), express.urlencoded({ limit: '16kb', extended: false }));
+
+// General API rate limit (mounted before all API routers)
+const limiter = rateLimit({
+    windowMs: 1 * 60 * 1000, // 1 minute
+    max: parseInt(process.env.PRISM_API_RATE_LIMIT_MAX || '', 10) || (process.env.NODE_ENV === 'production' ? 600 : 50000),
+    standardHeaders: true,
+    legacyHeaders: false,
+});
+app.use('/api', limiter);
+app.use(['/.well-known', '/SKILL.md', '/llms.txt'], limiter);
+
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 app.use(oauthRouter);
 app.use(resultsRouter);
 app.use(avatarRouter);
-
-// Trust the first proxy (Cloud Run Load Balancer) to properly resolve X-Forwarded-For
-app.set('trust proxy', 1);
-
-// Rate Limiting: 200 requests per 15 minutes per IP
-const limiter = rateLimit({
-    windowMs: 1 * 60 * 1000, // 1 minute
-    max: 50000, // Effectively unlimited for local dev
-    standardHeaders: true,
-    legacyHeaders: false,
-});
-app.use('/api', limiter);
 
 // Google Auth Client
 const auth = new GoogleAuth();
@@ -142,11 +154,19 @@ app.all('/api/giq/*', async (req, res) => {
         const authHeader = req.headers['authorization'];
 
         // If client provides a specific token (e.g. valid length), use it.
+        // Never forward Prism CLI tokens outbound to Google's GIQ API.
         // Otherwise, fallback to ADC.
-        if (authHeader && authHeader.startsWith('Bearer ') && authHeader.length > 20) {
-             console.log('[Proxy] Using user-provided token');
-             accessToken = authHeader.split(' ')[1];
-        } else {
+        if (typeof authHeader === 'string' && /^Bearer\s+/i.test(authHeader.trim())) {
+             const bearerToken = authHeader.trim().slice('Bearer'.length).trim();
+             if (isPrismCliToken(bearerToken)) {
+                 return res.status(400).json({ error: 'Prism CLI tokens are not accepted on /api/giq.' });
+             }
+             if (authHeader.length > 20) {
+                 console.log('[Proxy] Using user-provided token');
+                 accessToken = bearerToken;
+             }
+        }
+        if (!accessToken) {
              console.log('[Proxy] Using Server ADC token');
              const client = await auth.getClient();
              const token = await client.getAccessToken();
@@ -603,19 +623,18 @@ function parseGcsPath(pathStr) {
 app.all('/api/gcs/*', async (req, res) => {
     try {
         // 1. Resolve user token and permissions
-        const githubToken = req.headers['x-prism-github-token'];
         let username = null;
         let permission = 'none';
 
-        if (githubToken) {
-            try {
-                // Reads may reuse a recent validation (see oauth.ts); writes validate afresh.
-                const authResult = await validateGitHubToken(githubToken, { cached: req.method === 'GET' || req.method === 'HEAD' });
+        try {
+            // Reads may reuse a recent validation (see oauth.ts); writes validate afresh.
+            const authResult = await resolveRequestIdentity(req, validateGitHubToken, { cached: req.method === 'GET' || req.method === 'HEAD' });
+            if (authResult) {
                 username = authResult.username;
                 permission = authResult.permission;
-            } catch (e) {
-                console.warn('[GCS Proxy Auth] Invalid session token:', e.message);
             }
+        } catch (e) {
+            console.warn('[GCS Proxy Auth] Invalid session token:', e.message);
         }
 
         if (isPlaygroundMode()) {
@@ -1112,6 +1131,23 @@ app.get('*', async (req, res) => {
         console.error('Error serving index.html:', e);
         res.status(500).send('Internal Server Error');
     }
+});
+
+// Explicit JSON error handler so malformed JSON (400) or oversized bodies (413)
+// never leak Express HTML stack traces even if NODE_ENV is unset.
+app.use((err, _req, res, next) => {
+    if (!err) return next();
+    if (res.headersSent) return next(err);
+    if (err.type === 'entity.too.large' || err.status === 413) {
+        return res.status(413).json({ error: 'Request payload too large.' });
+    }
+    if (err.type === 'entity.parse.failed' || (err instanceof SyntaxError && err.status === 400)) {
+        return res.status(400).json({ error: 'Invalid JSON request body.' });
+    }
+    console.error('Unhandled Express error:', err);
+    return res.status(err.status && err.status >= 400 && err.status < 600 ? err.status : 500).json({
+        error: 'Internal server error.'
+    });
 });
 
 app.listen(port, () => {

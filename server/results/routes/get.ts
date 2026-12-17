@@ -14,6 +14,7 @@
 
 import { Request, Response } from 'express';
 import { validateGitHubToken } from '../../oauth.ts';
+import { resolveRequestIdentity } from '../../cliAuth.ts';
 import { isPlaygroundMode } from '../../iam.ts';
 import { readResultPayload, readResultMetadata } from '../gcs.ts';
 import { getResultsStoreBucket } from '../../buckets.js';
@@ -28,7 +29,7 @@ export type ResultsGetResponse = PrismResultPayload;
  * 
  * Retrieves the complete payload of a single benchmark submission run bundle by its UUID.
  * 
- * - **Headers:** `X-Prism-Github-Token: <access_token>` (optional)
+ * - **Headers:** `Authorization: Bearer prism_cli_v1...` or `X-Prism-Github-Token: <access_token>` (optional)
  * - **Authorization Rules:**
  *     - **Playground Mode:** Full access for all callers.
  *     - **Admin:** Full access.
@@ -48,18 +49,17 @@ export async function getResultsHandler(req: Request, res: Response<ResultsGetRe
     }
 
     // 1. Authenticate user
-    const token = req.headers['x-prism-github-token'] as string | undefined;
     let username: string | null = null;
     let permission = isPlaygroundMode() ? 'admin' : 'none';
 
-    if (token) {
-        try {
-            const authResult = await validateGitHubToken(token, { cached: true });
+    try {
+        const authResult = await resolveRequestIdentity(req, validateGitHubToken, { cached: true });
+        if (authResult) {
             username = authResult.username;
             permission = authResult.permission;
-        } catch (e: unknown) {
-            console.warn('[Results API] Invalid session token:', e instanceof Error ? e.message : String(e));
         }
+    } catch (e: unknown) {
+        console.warn('[Results API] Invalid session token:', e instanceof Error ? e.message : String(e));
     }
 
     if (isPlaygroundMode()) {

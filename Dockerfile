@@ -35,6 +35,7 @@ COPY src/utils ./src/utils
 COPY --from=build /app/skills/prism-results ./skills/prism-results
 COPY --from=build /app/dist ./dist
 
+ENV NODE_ENV=production
 ENV PORT=8080
 EXPOSE 8080
 

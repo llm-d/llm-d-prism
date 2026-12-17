@@ -14,6 +14,7 @@
 
 import { Request, Response } from 'express';
 import { validateGitHubToken } from '../../oauth.ts';
+import { resolveRequestIdentity } from '../../cliAuth.ts';
 import { isPlaygroundMode } from '../../iam.ts';
 import { listResults, ListResultsResult as ResultsListResponse } from '../gcs.ts';
 import { getResultsStoreBucket } from '../../buckets.js';
@@ -34,7 +35,7 @@ export interface ResultsListQuery {
  * 
  * Lists benchmark runs from the active Prism results store (defined in RESULTS_STORE_BUCKET).
  * 
- * - **Headers:** `X-Prism-Github-Token: <access_token>` (optional)
+ * - **Headers:** `Authorization: Bearer prism_cli_v1...` or `X-Prism-Github-Token: <access_token>` (optional)
  * - **Query Parameters:**
  *     - `limit`: (Optional) Maximum number of results to return (integer, defaults to 10, max 100).
  *     - `pageToken`: (Optional) Pagination token retrieved from the nextPageToken of a prior list response.
@@ -56,19 +57,18 @@ export async function listResultsHandler(
     res: Response<ResultsListResponse | StorageErrorBody>
 ) {
     // 1. Authenticate user
-    const token = req.headers['x-prism-github-token'] as string | undefined;
     let username: string | null = null;
     let permission = isPlaygroundMode() ? 'admin' : 'none';
 
-    if (token) {
-        try {
-            const authResult = await validateGitHubToken(token, { cached: true });
+    try {
+        const authResult = await resolveRequestIdentity(req, validateGitHubToken, { cached: true });
+        if (authResult) {
             username = authResult.username;
             permission = authResult.permission;
-        } catch (e: unknown) {
-            const msg = e instanceof Error ? e.message : String(e);
-            console.warn('[Results API] Invalid session token:', msg);
         }
+    } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : String(e);
+        console.warn('[Results API] Invalid session token:', msg);
     }
 
     if (isPlaygroundMode()) {

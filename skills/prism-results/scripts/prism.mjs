@@ -9,9 +9,9 @@ var __export = (target, all) => {
 
 // cli/prism.ts
 import fs2 from "node:fs";
+import os from "node:os";
 import path2 from "node:path";
 import crypto2 from "node:crypto";
-import { execSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
 // node_modules/js-yaml/dist/js-yaml.mjs
@@ -2639,7 +2639,7 @@ var jsYaml = {
 };
 
 // src/utils/piiScrubber.js
-var EXPLICIT_SENSITIVE_KEY_PATTERN = /(?:^|_|-)(?:secret|password|passwd|api_key|apikey|access_key|private_key|credentials|authorization|cookie|hf_token|access_token|refresh_token|client_secret|secret_key|auth_token|bearer_token|aws_secret_access_key|openai_api_key|github_token|gitlab_token|id_token|session_token|oauth_token)(?:$|_|-)/i;
+var EXPLICIT_SENSITIVE_KEY_PATTERN = /(?:^|_|-)(?:secret|password|passwd|api_key|apikey|access_key|private_key|credentials|authorization|cookie|hf_token|access_token|refresh_token|client_secret|secret_key|auth_token|bearer_token|aws_secret_access_key|openai_api_key|github_token|gitlab_token|id_token|session_token|oauth_token|prism_token|prism_github_token|device_code)(?:$|_|-)/i;
 var GENERIC_TOKEN_KEY_PATTERN = /(?:^|_|-)(?:token)(?:$|_|-)/i;
 var NON_SECRET_TOKEN_METRIC_PATTERN = /(?:^|_|-)(?:input|output|total|max|min|prompt|completion|per|num|count|izer|rate|mean|p50|p90|p99|time|latency|throughput|first|inter|cached|reasoning)(?:$|_|-)|tokenizer|tokens/i;
 function isSensitivePropertyKey(key) {
@@ -2724,6 +2724,13 @@ function scrubTextPii(text, options = {}) {
     recordMatch("secret", match);
     return "[REDACTED_SECRET]";
   });
+  current = current.replace(
+    /(?<![A-Za-z0-9])prism_cli_v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?![A-Za-z0-9_-])/g,
+    (match) => {
+      recordMatch("secret", match);
+      return "[REDACTED_SECRET]";
+    }
+  );
   current = current.replace(/\bglpat-[A-Za-z0-9\-_]{20,}\b/g, (match) => {
     recordMatch("secret", match);
     return "[REDACTED_SECRET]";
@@ -2752,7 +2759,7 @@ function scrubTextPii(text, options = {}) {
     }
   );
   current = current.replace(
-    /((?:HF_TOKEN|GITHUB_TOKEN|API_KEY|SECRET_KEY|ACCESS_TOKEN|PASSWORD|PRIVATE_KEY|AWS_SECRET_ACCESS_KEY|OPENAI_API_KEY)\s*[:=]\s*["']?)([^\s"'\n&]+)(["']?)/gi,
+    /((?:HF_TOKEN|GITHUB_TOKEN|PRISM_TOKEN|PRISM_GITHUB_TOKEN|PRISM_CLI_TOKEN_SECRET|GITHUB_CLIENT_SECRET|DEVICE_CODE|API_KEY|SECRET_KEY|ACCESS_TOKEN|PASSWORD|PRIVATE_KEY|AWS_SECRET_ACCESS_KEY|OPENAI_API_KEY)["']?\s*[:=]\s*["']?)([^\s"'\n&,}\]]+)(["']?)/gi,
     (match, prefix, secretVal, suffix) => {
       if (secretVal === "[REDACTED_SECRET]" || secretVal === "[REDACTED_PRIVATE_KEY]") {
         return match;
@@ -21432,6 +21439,8 @@ var BOOLEAN_FLAGS = /* @__PURE__ */ new Set([
   "--dry-run",
   "--own",
   "--markdown",
+  "--start",
+  "--allow-insecure-http",
   "--help",
   "-h"
 ]);
@@ -21534,6 +21543,11 @@ function parseCliArgs(argv) {
       feedback: toStr(rawFlags.feedback),
       label: toStr(rawFlags.label),
       tags: toStr(rawFlags.tags),
+      start: Boolean(rawFlags.start),
+      complete: rawFlags.complete === true ? true : toStr(rawFlags.complete),
+      clientId: toStr(rawFlags.clientId),
+      timeout: toNum(rawFlags.timeout),
+      allowInsecureHttp: Boolean(rawFlags.allowInsecureHttp),
       json: Boolean(rawFlags.json),
       help: Boolean(rawFlags.help)
     }
@@ -21639,32 +21653,356 @@ function makeIssueReport(params) {
     scrubbedDiagnostics: diagnostics
   };
 }
-function resolveGithubToken(env, execTokenFn) {
-  if (env.PRISM_GITHUB_TOKEN && env.PRISM_GITHUB_TOKEN.trim()) {
-    return env.PRISM_GITHUB_TOKEN.trim();
+var GITHUB_DEVICE_CODE_URL = "https://github.com/login/device/code";
+var GITHUB_ACCESS_TOKEN_URL = "https://github.com/login/oauth/access_token";
+var GITHUB_DEVICE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code";
+var UnsafeAuthFileError = class extends Error {
+  code = "UNSAFE_AUTH_FILE";
+  constructor(message) {
+    super(message);
+    this.name = "UnsafeAuthFileError";
   }
-  if (env.GITHUB_TOKEN && env.GITHUB_TOKEN.trim()) {
-    return env.GITHUB_TOKEN.trim();
+};
+var TokenAudienceMismatchError = class extends Error {
+  code = "TOKEN_AUDIENCE_MISMATCH";
+  tokenAudience;
+  targetOrigin;
+  constructor(message, tokenAudience, targetOrigin) {
+    super(message);
+    this.name = "TokenAudienceMismatchError";
+    this.tokenAudience = tokenAudience;
+    this.targetOrigin = targetOrigin;
   }
-  if (typeof execTokenFn === "function") {
-    try {
-      const tok = execTokenFn();
-      if (tok && tok.trim()) return tok.trim();
-    } catch {
-      return null;
-    }
+};
+function safeFetch(fetchFn, url2, init = {}) {
+  return fetchFn(url2, {
+    ...init,
+    redirect: "error"
+  });
+}
+function extractPrismTokenAudience(token) {
+  if (typeof token !== "string" || !token.startsWith("prism_cli_v1.")) {
+    return null;
+  }
+  const parts = token.split(".");
+  if (parts.length !== 3 || parts[0] !== "prism_cli_v1" || !parts[1] || !parts[2]) {
     return null;
   }
   try {
-    const out = execSync("gh auth token", {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 3e3
-    });
-    if (out && out.trim()) {
-      return out.trim();
+    const decoded = Buffer.from(parts[1], "base64url").toString("utf8");
+    const parsed = JSON.parse(decoded);
+    if (parsed && typeof parsed === "object" && typeof parsed.aud === "string" && parsed.aud.trim()) {
+      return parsed.aud.trim();
     }
   } catch {
+    return null;
+  }
+  return null;
+}
+function normalizeApiOrigin(apiUrl) {
+  const trimmed = String(apiUrl || "").trim().replace(/\/+$/, "");
+  if (!trimmed) return DEFAULT_API_URL;
+  try {
+    return new URL(trimmed).origin;
+  } catch {
+    return trimmed;
+  }
+}
+function isSecureCredentialUrl(apiUrl, allowInsecureHttp = false) {
+  try {
+    const parsed = new URL(String(apiUrl || "").trim());
+    if (parsed.protocol === "https:") {
+      return true;
+    }
+    if (parsed.protocol === "http:") {
+      if (allowInsecureHttp) return true;
+      const host = parsed.hostname.toLowerCase();
+      return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+function resolveAuthFilePath(env = process.env, io = {}) {
+  if (io.authFilePath && io.authFilePath.trim()) {
+    return path2.resolve(io.authFilePath.trim());
+  }
+  if (env.PRISM_AUTH_FILE && env.PRISM_AUTH_FILE.trim()) {
+    return path2.resolve(env.PRISM_AUTH_FILE.trim());
+  }
+  const configRoot = env.XDG_CONFIG_HOME && env.XDG_CONFIG_HOME.trim() ? env.XDG_CONFIG_HOME.trim() : path2.join(os.homedir(), ".config");
+  return path2.join(configRoot, "prism", "auth.json");
+}
+function resolvePendingLoginFilePath(env = process.env, io = {}) {
+  return path2.join(path2.dirname(resolveAuthFilePath(env, io)), "pending-login.json");
+}
+function assertNotSymlink(targetPath) {
+  try {
+    const stat = fs2.lstatSync(targetPath);
+    if (stat.isSymbolicLink()) {
+      throw new UnsafeAuthFileError(`Refusing to access symlinked credential path: ${targetPath}`);
+    }
+    return stat;
+  } catch (err) {
+    if (err instanceof UnsafeAuthFileError) {
+      throw err;
+    }
+    const code = err?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      return null;
+    }
+    throw err;
+  }
+}
+function readSecureJsonFile(filePath) {
+  const parentDir = path2.dirname(filePath);
+  assertNotSymlink(parentDir);
+  const openFlags = fs2.constants.O_RDONLY | (fs2.constants.O_NOFOLLOW ?? 0);
+  let fd = null;
+  try {
+    fd = fs2.openSync(filePath, openFlags);
+  } catch (err) {
+    const code = err?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      return null;
+    }
+    if (code === "ELOOP" || code === "EMLINK") {
+      throw new UnsafeAuthFileError(`Refusing to access symlinked credential path: ${filePath}`);
+    }
+    throw err;
+  }
+  try {
+    const stat = fs2.fstatSync(fd);
+    if (!stat.isFile()) {
+      throw new UnsafeAuthFileError(`Refusing to read non-regular credential file: ${filePath}`);
+    }
+    if (process.platform !== "win32" && (stat.mode & 63) !== 0) {
+      const modeOctal = (stat.mode & 511).toString(8).padStart(4, "0");
+      throw new UnsafeAuthFileError(
+        `Refusing to read credential file with unsafe permissions (${modeOctal}): ${filePath}. Run chmod 600 "${filePath}" to fix.`
+      );
+    }
+    const raw = fs2.readFileSync(fd, "utf8");
+    if (!raw.trim()) {
+      return null;
+    }
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch (err) {
+    if (err instanceof UnsafeAuthFileError) {
+      throw err;
+    }
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs2.closeSync(fd);
+      } catch {
+      }
+    }
+  }
+}
+function writeSecureJsonFile(filePath, payload) {
+  const parentDir = path2.dirname(filePath);
+  const parentStatBefore = assertNotSymlink(parentDir);
+  assertNotSymlink(filePath);
+  if (!parentStatBefore) {
+    fs2.mkdirSync(parentDir, { recursive: true, mode: 448 });
+    assertNotSymlink(parentDir);
+    try {
+      fs2.chmodSync(parentDir, 448);
+    } catch {
+    }
+  }
+  assertNotSymlink(filePath);
+  const tmpPath = path2.join(
+    parentDir,
+    `.${path2.basename(filePath)}.${crypto2.randomBytes(8).toString("hex")}.tmp`
+  );
+  const openFlags = fs2.constants.O_WRONLY | fs2.constants.O_CREAT | fs2.constants.O_EXCL | (fs2.constants.O_NOFOLLOW ?? 0);
+  let fd = null;
+  try {
+    fd = fs2.openSync(tmpPath, openFlags, 384);
+    try {
+      fs2.fchmodSync(fd, 384);
+    } catch {
+    }
+    const content = `${JSON.stringify(payload, null, 2)}
+`;
+    fs2.writeSync(fd, content, 0, "utf8");
+    fs2.fsyncSync(fd);
+    fs2.closeSync(fd);
+    fd = null;
+    assertNotSymlink(filePath);
+    fs2.renameSync(tmpPath, filePath);
+  } catch (err) {
+    if (fd !== null) {
+      try {
+        fs2.closeSync(fd);
+      } catch {
+      }
+    }
+    try {
+      if (fs2.existsSync(tmpPath)) {
+        fs2.unlinkSync(tmpPath);
+      }
+    } catch {
+    }
+    throw err;
+  }
+}
+function loadAuthStore(filePath) {
+  const origins = /* @__PURE__ */ Object.create(null);
+  const empty = { version: 1, origins };
+  const parsed = readSecureJsonFile(filePath);
+  if (!parsed || !parsed.origins || typeof parsed.origins !== "object") {
+    return empty;
+  }
+  for (const [k, v] of Object.entries(parsed.origins)) {
+    if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+    if (v && typeof v === "object") {
+      const entry = v;
+      if (typeof entry.token === "string" && entry.token.trim()) {
+        origins[k] = {
+          token: entry.token.trim(),
+          expiresAt: typeof entry.expiresAt === "string" ? entry.expiresAt : null,
+          username: typeof entry.username === "string" ? entry.username : null,
+          permission: typeof entry.permission === "string" ? entry.permission : null,
+          savedAt: typeof entry.savedAt === "string" ? entry.savedAt : (/* @__PURE__ */ new Date()).toISOString()
+        };
+      }
+    }
+  }
+  return { version: 1, origins };
+}
+function saveAuthStore(filePath, data) {
+  const payload = {
+    version: 1,
+    origins: data.origins || /* @__PURE__ */ Object.create(null)
+  };
+  writeSecureJsonFile(filePath, payload);
+}
+function loadPendingLoginStore(filePath) {
+  const origins = /* @__PURE__ */ Object.create(null);
+  const empty = { version: 1, origins };
+  const parsed = readSecureJsonFile(filePath);
+  if (!parsed || !parsed.origins || typeof parsed.origins !== "object") {
+    return empty;
+  }
+  for (const [k, v] of Object.entries(parsed.origins)) {
+    if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+    if (v && typeof v === "object") {
+      const entry = v;
+      if (typeof entry.deviceCode === "string" && entry.deviceCode.trim()) {
+        origins[k] = {
+          deviceCode: entry.deviceCode.trim(),
+          clientId: typeof entry.clientId === "string" ? entry.clientId.trim() : "",
+          userCode: typeof entry.userCode === "string" ? entry.userCode.trim() : "",
+          verificationUri: typeof entry.verificationUri === "string" ? entry.verificationUri.trim() : "https://github.com/login/device",
+          expiresAt: typeof entry.expiresAt === "string" ? entry.expiresAt : "",
+          interval: typeof entry.interval === "number" && Number.isFinite(entry.interval) && entry.interval > 0 ? entry.interval : 5,
+          savedAt: typeof entry.savedAt === "string" ? entry.savedAt : (/* @__PURE__ */ new Date()).toISOString()
+        };
+      }
+    }
+  }
+  return { version: 1, origins };
+}
+function savePendingLoginStore(filePath, data) {
+  const payload = {
+    version: 1,
+    origins: data.origins || /* @__PURE__ */ Object.create(null)
+  };
+  writeSecureJsonFile(filePath, payload);
+}
+function clearPendingLoginEntry(filePath, origin) {
+  const store = loadPendingLoginStore(filePath);
+  if (!(origin in store.origins)) {
+    return;
+  }
+  delete store.origins[origin];
+  if (Object.keys(store.origins).length === 0) {
+    assertNotSymlink(path2.dirname(filePath));
+    const stat = assertNotSymlink(filePath);
+    if (stat) {
+      try {
+        fs2.unlinkSync(filePath);
+      } catch {
+        savePendingLoginStore(filePath, store);
+      }
+    }
+    return;
+  }
+  savePendingLoginStore(filePath, store);
+}
+function resolveAuthCredential(apiUrl, env = process.env, io = {}, flags = {}) {
+  const warnStderr = io.stderr || ((msg) => console.error(msg));
+  const effectiveApiUrl = (apiUrl || flags.apiUrl || DEFAULT_API_URL).trim();
+  if (env.PRISM_TOKEN && env.PRISM_TOKEN.trim()) {
+    const token = env.PRISM_TOKEN.trim();
+    if (token.startsWith("prism_cli_v1.")) {
+      const tokenAud = extractPrismTokenAudience(token);
+      const targetOrigin = normalizeApiOrigin(effectiveApiUrl);
+      if (!tokenAud || normalizeApiOrigin(tokenAud) !== targetOrigin) {
+        const actualAud = tokenAud ? normalizeApiOrigin(tokenAud) : "unknown/malformed";
+        throw new TokenAudienceMismatchError(
+          `Refusing to send PRISM_TOKEN scoped to '${actualAud}' to mismatched API origin '${targetOrigin}'.`,
+          actualAud,
+          targetOrigin
+        );
+      }
+    }
+    return {
+      headerName: "Authorization",
+      headerValue: `Bearer ${token}`,
+      token,
+      source: "env:PRISM_TOKEN",
+      authType: "prism-cli"
+    };
+  }
+  const authFile = resolveAuthFilePath(env, io);
+  const store = loadAuthStore(authFile);
+  const origin = normalizeApiOrigin(effectiveApiUrl);
+  const entry = store.origins[origin];
+  if (entry && entry.token) {
+    const notExpired = !entry.expiresAt || Date.parse(entry.expiresAt) > Date.now();
+    if (notExpired) {
+      if (entry.token.startsWith("prism_cli_v1.")) {
+        const storedAud = extractPrismTokenAudience(entry.token);
+        if (storedAud && normalizeApiOrigin(storedAud) !== origin) {
+          throw new TokenAudienceMismatchError(
+            `Refusing to send stored Prism CLI token scoped to '${normalizeApiOrigin(storedAud)}' to mismatched API origin '${origin}'.`,
+            normalizeApiOrigin(storedAud),
+            origin
+          );
+        }
+      }
+      return {
+        headerName: "Authorization",
+        headerValue: `Bearer ${entry.token}`,
+        token: entry.token,
+        source: "auth-store",
+        authType: "prism-cli",
+        expiresAt: entry.expiresAt,
+        username: entry.username,
+        permission: entry.permission
+      };
+    }
+  }
+  if (env.PRISM_GITHUB_TOKEN && env.PRISM_GITHUB_TOKEN.trim()) {
+    const token = env.PRISM_GITHUB_TOKEN.trim();
+    warnStderr(
+      "[prism] Warning: PRISM_GITHUB_TOKEN is deprecated. Run 'prism login' (GitHub OAuth Device Flow) or set PRISM_TOKEN instead."
+    );
+    return {
+      headerName: "X-Prism-Github-Token",
+      headerValue: token,
+      token,
+      source: "env:PRISM_GITHUB_TOKEN",
+      authType: "github",
+      deprecated: true
+    };
   }
   return null;
 }
@@ -21959,6 +22297,9 @@ function formatPctDelta(current, baseline) {
   return { pct: Number(pct.toFixed(2)), formatted: `${sign}${pct.toFixed(1)}%` };
 }
 var SUPPORTED_COMMANDS = [
+  "login",
+  "whoami",
+  "logout",
   "init",
   "scrub",
   "validate",
@@ -21972,6 +22313,50 @@ var SUPPORTED_COMMANDS = [
 ];
 var VALID_TARGET_STATES = /* @__PURE__ */ new Set(["unlisted", "submitted_pending_review", "public", "promoted"]);
 var SUBCOMMAND_HELP = {
+  login: {
+    usage: "prism login [options]",
+    description: "Authenticate with Prism via GitHub App OAuth Device Flow and store an origin-scoped Prism CLI token.",
+    options: [
+      "--start                          Start Device Flow, save pending state to pending-login.json (0600), and return verificationUri and userCode immediately (for agents)",
+      "--complete [deviceCode]          Complete a previously started Device Flow by reading pending-login.json (or explicit deviceCode / PRISM_DEVICE_CODE)",
+      "--client-id <clientId>           Override GitHub App client_id instead of discovering from /api/auth/cli/config",
+      "--timeout <seconds>              Maximum polling duration in seconds (default: device code expires_in, or 120s in --complete mode)",
+      "--api-url <url>                  Prism API base URL (default: $PRISM_API_URL or https://prism.llm-d.ai)",
+      "--allow-insecure-http            Allow credential transmission over non-localhost plaintext http:// URLs",
+      "--json                           Emit structured JSON output"
+    ],
+    examples: [
+      "prism login",
+      "prism login --start --json",
+      "prism login --complete --json"
+    ]
+  },
+  whoami: {
+    usage: "prism whoami [options]",
+    description: "Inspect active Prism CLI authentication status, identity, role, and token expiration for the target API origin.",
+    options: [
+      "--api-url <url>                  Prism API base URL (default: $PRISM_API_URL or https://prism.llm-d.ai)",
+      "--allow-insecure-http            Allow credential transmission over non-localhost plaintext http:// URLs",
+      "--json                           Emit structured JSON output"
+    ],
+    examples: [
+      "prism whoami",
+      "prism whoami --json"
+    ]
+  },
+  logout: {
+    usage: "prism logout [options]",
+    description: "Revoke the stored Prism CLI token on the server (best-effort) and remove local credentials for the target API origin.",
+    options: [
+      "--api-url <url>                  Prism API base URL (default: $PRISM_API_URL or https://prism.llm-d.ai)",
+      "--allow-insecure-http            Allow credential transmission over non-localhost plaintext http:// URLs",
+      "--json                           Emit structured JSON output"
+    ],
+    examples: [
+      "prism logout",
+      "prism logout --json"
+    ]
+  },
   init: {
     usage: "prism init [dir] [options]",
     description: "Scan a benchmark directory, infer metadata, scrub PII, and write experiment.yaml.",
@@ -22177,11 +22562,14 @@ function buildHelpPayload(subcommand) {
     };
   }
   const topLines = [
-    "Usage: prism <init|scrub|validate|submit|list|get|compare|promote|review|fork> [options]",
+    "Usage: prism <login|whoami|logout|init|scrub|validate|submit|list|get|compare|promote|review|fork> [options]",
     "",
     `Prism Results Store CLI (${PRISM_CLI_VERSION})`,
     "",
     "Commands:",
+    "  login               Authenticate via GitHub App Device Flow (--start / --complete for agents)",
+    "  whoami              Inspect active authentication status, user identity, and token expiry",
+    "  logout              Revoke stored token on the server and remove local credentials for apiUrl",
     "  init [dir]          Discover BR v0.2 stages, infer metadata, scrub PII, and write experiment.yaml",
     "  scrub [path]        Redact secrets, private IPs, internal hosts, paths, and emails",
     "  validate [dir]      Offline 3-tier metadata resolution, PII check, and schema validation",
@@ -22194,9 +22582,10 @@ function buildHelpPayload(subcommand) {
     "  fork <runId>        Clone an existing run with forked_from lineage metadata",
     "",
     "Global Options:",
-    "  --json              Emit deterministic machine-readable JSON output",
-    "  --api-url <url>     Prism API URL (default: $PRISM_API_URL or https://prism.llm-d.ai)",
-    "  -h, --help          Show help (run `prism <command> --help` for subcommand flags)",
+    "  --json                   Emit deterministic machine-readable JSON output",
+    "  --api-url <url>          Prism API URL (default: $PRISM_API_URL or https://prism.llm-d.ai)",
+    "  --allow-insecure-http    Allow credentials over non-localhost plaintext http:// URLs",
+    "  -h, --help               Show help (run `prism <command> --help` for subcommand flags)",
     "",
     "Exit Codes: 0 = success, 1 = runtime/API/auth error, 2 = preflight/sign-off failed (0 network writes), 3 = partial batch failure"
   ];
@@ -22212,9 +22601,11 @@ function buildHelpPayload(subcommand) {
 }
 async function runPrismCli(argv, io = {}) {
   const stdout = io.stdout || ((msg) => console.log(msg));
+  const rawStderr = io.stderr || ((msg) => console.error(msg));
   const stderr = io.stderr || io.stdout || ((msg) => console.error(msg));
   const fetchFn = io.fetchImpl || globalThis.fetch;
   const env = io.env || process.env;
+  const sleepFn = io.sleepFn || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   const { command, positionals, flags } = parseCliArgs(argv);
   const apiUrl = (flags.apiUrl || env.PRISM_API_URL || DEFAULT_API_URL).replace(/\/+$/, "");
   const uiUrl = (flags.uiUrl || env.PRISM_UI_URL || DEFAULT_UI_URL).replace(/\/+$/, "");
@@ -22284,10 +22675,564 @@ async function runPrismCli(argv, io = {}) {
     }
     return { exitCode, payload };
   };
+  const resolveRequestAuth = () => {
+    let credential = null;
+    try {
+      credential = resolveAuthCredential(apiUrl, env, io, flags);
+    } catch (err) {
+      if (err instanceof TokenAudienceMismatchError) {
+        return {
+          headers: {},
+          credential: null,
+          insecureError: emitResult(2, {
+            ok: false,
+            exitCode: 2,
+            command,
+            error: "TOKEN_AUDIENCE_MISMATCH",
+            apiUrl,
+            tokenAudience: err.tokenAudience,
+            message: err.message
+          })
+        };
+      }
+      if (err instanceof UnsafeAuthFileError) {
+        return {
+          headers: {},
+          credential: null,
+          insecureError: emitResult(2, {
+            ok: false,
+            exitCode: 2,
+            command,
+            error: "UNSAFE_AUTH_FILE",
+            apiUrl,
+            message: err.message
+          })
+        };
+      }
+      throw err;
+    }
+    if (credential && !isSecureCredentialUrl(apiUrl, Boolean(flags.allowInsecureHttp))) {
+      return {
+        headers: {},
+        credential: null,
+        insecureError: emitResult(2, {
+          ok: false,
+          exitCode: 2,
+          command,
+          error: "INSECURE_API_URL",
+          apiUrl,
+          message: `Refusing to transmit credentials over insecure plaintext HTTP URL '${apiUrl}'. Use https://, http://localhost, or pass --allow-insecure-http to override.`
+        })
+      };
+    }
+    return {
+      headers: credential ? { [credential.headerName]: credential.headerValue } : {},
+      credential
+    };
+  };
   try {
     if (command === "help" || flags.help) {
       const helpSubcommand = command === "help" ? positionals[0] || null : command;
       return emitResult(0, buildHelpPayload(helpSubcommand));
+    }
+    if (command === "login") {
+      if (!isSecureCredentialUrl(apiUrl, Boolean(flags.allowInsecureHttp))) {
+        return emitResult(2, {
+          ok: false,
+          exitCode: 2,
+          command: "login",
+          apiUrl,
+          error: "INSECURE_API_URL",
+          message: `Refusing to authenticate over insecure plaintext HTTP URL '${apiUrl}'. Use https://, http://localhost, or pass --allow-insecure-http to override.`
+        });
+      }
+      const origin = normalizeApiOrigin(apiUrl);
+      const pendingFile = resolvePendingLoginFilePath(env, io);
+      const isCompleteMode = flags.complete !== void 0 && flags.complete !== false;
+      let clientId = flags.clientId ? flags.clientId.trim() : "";
+      let deviceCode = "";
+      let expiresIn = 900;
+      let intervalSec = 5;
+      if (isCompleteMode) {
+        const pendingStore = loadPendingLoginStore(pendingFile);
+        const pendingEntry = pendingStore.origins[origin];
+        const explicitCode = typeof flags.complete === "string" ? flags.complete.trim() : "";
+        const envCode = env.PRISM_DEVICE_CODE ? env.PRISM_DEVICE_CODE.trim() : "";
+        if (explicitCode) {
+          deviceCode = explicitCode;
+        } else if (envCode) {
+          deviceCode = envCode;
+        } else if (pendingEntry) {
+          const expired = Boolean(
+            pendingEntry.expiresAt && Date.parse(pendingEntry.expiresAt) <= Date.now()
+          );
+          if (expired) {
+            clearPendingLoginEntry(pendingFile, origin);
+            return emitResult(2, {
+              ok: false,
+              exitCode: 2,
+              command: "login",
+              apiUrl,
+              error: "MISSING_PENDING_LOGIN",
+              message: `Pending device login for ${origin} has expired. Run 'prism login --start --json' to start a new authorization flow.`
+            });
+          }
+          deviceCode = pendingEntry.deviceCode;
+        }
+        if (!deviceCode) {
+          return emitResult(2, {
+            ok: false,
+            exitCode: 2,
+            command: "login",
+            apiUrl,
+            error: "MISSING_PENDING_LOGIN",
+            message: `No pending device login found for ${origin}. Run 'prism login --start --json' first.`
+          });
+        }
+        if (!clientId && pendingEntry?.clientId) {
+          clientId = pendingEntry.clientId;
+        }
+        if (pendingEntry && Number.isFinite(pendingEntry.interval) && pendingEntry.interval > 0) {
+          intervalSec = pendingEntry.interval;
+        }
+      }
+      if (!clientId) {
+        const cfgRes = await safeFetch(fetchFn, `${apiUrl}/api/auth/cli/config`, {
+          method: "GET",
+          headers: { Accept: "application/json" }
+        });
+        let cfgData = {};
+        try {
+          cfgData = await cfgRes.json();
+        } catch {
+          cfgData = {};
+        }
+        if (!cfgRes.ok) {
+          return emitResult(1, {
+            ok: false,
+            exitCode: 1,
+            command: "login",
+            apiUrl,
+            status: cfgRes.status,
+            error: String(cfgData.error || "AUTH_CONFIG_ERROR"),
+            message: String(
+              cfgData.message || `Failed to discover CLI auth config from ${apiUrl}/api/auth/cli/config (HTTP ${cfgRes.status}).`
+            )
+          });
+        }
+        if (cfgData.playgroundMode === true && !cfgData.deviceFlowEnabled) {
+          return emitResult(0, {
+            ok: true,
+            exitCode: 0,
+            command: "login",
+            apiUrl,
+            playgroundMode: true,
+            message: "Server is running in Playground Mode; GitHub authentication is not required."
+          });
+        }
+        if (!cfgData.deviceFlowEnabled || !cfgData.githubClientId) {
+          return emitResult(1, {
+            ok: false,
+            exitCode: 1,
+            command: "login",
+            apiUrl,
+            error: "DEVICE_FLOW_UNAVAILABLE",
+            message: String(
+              cfgData.message || `GitHub OAuth Device Flow is not enabled or configured on ${apiUrl}.`
+            )
+          });
+        }
+        clientId = String(cfgData.githubClientId).trim();
+      }
+      if (!deviceCode) {
+        const deviceRes = await safeFetch(fetchFn, GITHUB_DEVICE_CODE_URL, {
+          method: "POST",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({ client_id: clientId })
+        });
+        let deviceData = {};
+        try {
+          deviceData = await deviceRes.json();
+        } catch {
+          deviceData = {};
+        }
+        if (!deviceRes.ok || typeof deviceData.device_code !== "string" || !deviceData.device_code.trim()) {
+          return emitResult(1, {
+            ok: false,
+            exitCode: 1,
+            command: "login",
+            apiUrl,
+            error: "DEVICE_CODE_REQUEST_FAILED",
+            message: String(
+              deviceData.error_description || deviceData.error || `GitHub device authorization request failed (HTTP ${deviceRes.status}).`
+            )
+          });
+        }
+        deviceCode = deviceData.device_code.trim();
+        const userCode = String(deviceData.user_code || "").trim();
+        const verificationUri = String(deviceData.verification_uri || "https://github.com/login/device").trim();
+        const parsedExpires = Number(deviceData.expires_in);
+        expiresIn = Number.isFinite(parsedExpires) && parsedExpires > 0 ? parsedExpires : 900;
+        const parsedInterval = Number(deviceData.interval);
+        intervalSec = Number.isFinite(parsedInterval) && parsedInterval > 0 ? parsedInterval : 5;
+        if (flags.start) {
+          const pendingStore = loadPendingLoginStore(pendingFile);
+          pendingStore.origins[origin] = {
+            deviceCode,
+            clientId,
+            userCode,
+            verificationUri,
+            expiresAt: new Date(Date.now() + expiresIn * 1e3).toISOString(),
+            interval: intervalSec,
+            savedAt: (/* @__PURE__ */ new Date()).toISOString()
+          };
+          savePendingLoginStore(pendingFile, pendingStore);
+          const nextCommand = "prism login --complete --json";
+          return emitResult(0, {
+            ok: true,
+            exitCode: 0,
+            command: "login",
+            stage: "awaiting_user_verification",
+            apiUrl,
+            verificationUri,
+            userCode,
+            expiresIn,
+            interval: intervalSec,
+            pendingFile,
+            nextCommand,
+            message: `Open ${verificationUri} in your browser and enter code: ${userCode}
+Then run: ${nextCommand}`
+          });
+        }
+        const promptOut = flags.json ? rawStderr : stdout;
+        promptOut(`Open ${verificationUri} in your browser and enter code: ${userCode}`);
+        promptOut(`Waiting for GitHub authorization (expires in ${Math.max(1, Math.round(expiresIn / 60))}m)...`);
+      }
+      const timeoutSec = flags.timeout !== void 0 && flags.timeout > 0 ? flags.timeout : isCompleteMode ? 120 : expiresIn;
+      const maxWaitMs = timeoutSec * 1e3;
+      const startedAt = Date.now();
+      let simulatedElapsedMs = 0;
+      let currentIntervalSec = intervalSec;
+      let githubAccessToken = null;
+      while (githubAccessToken === null) {
+        const pollRes = await safeFetch(fetchFn, GITHUB_ACCESS_TOKEN_URL, {
+          method: "POST",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            client_id: clientId,
+            device_code: deviceCode,
+            grant_type: GITHUB_DEVICE_GRANT_TYPE
+          })
+        });
+        let pollData = {};
+        try {
+          pollData = await pollRes.json();
+        } catch {
+          pollData = {};
+        }
+        if (typeof pollData.access_token === "string" && pollData.access_token.trim()) {
+          githubAccessToken = pollData.access_token.trim();
+          if (isCompleteMode) {
+            clearPendingLoginEntry(pendingFile, origin);
+          }
+          break;
+        }
+        const pollErr = String(pollData.error || "");
+        if (pollErr === "authorization_pending") {
+          const waitMs = currentIntervalSec * 1e3;
+          const elapsed = Math.max(Date.now() - startedAt, simulatedElapsedMs);
+          if (elapsed + waitMs > maxWaitMs) {
+            return emitResult(1, {
+              ok: false,
+              exitCode: 1,
+              command: "login",
+              apiUrl,
+              error: "DEVICE_FLOW_TIMEOUT",
+              message: `Timed out waiting for GitHub device authorization after ${timeoutSec}s. Re-run 'prism login' to try again.`
+            });
+          }
+          await sleepFn(waitMs);
+          simulatedElapsedMs += waitMs;
+          continue;
+        }
+        if (pollErr === "slow_down") {
+          const serverInterval = Number(pollData.interval);
+          currentIntervalSec = Number.isFinite(serverInterval) && serverInterval > currentIntervalSec + 5 ? serverInterval : currentIntervalSec + 5;
+          const waitMs = currentIntervalSec * 1e3;
+          const elapsed = Math.max(Date.now() - startedAt, simulatedElapsedMs);
+          if (elapsed + waitMs > maxWaitMs) {
+            return emitResult(1, {
+              ok: false,
+              exitCode: 1,
+              command: "login",
+              apiUrl,
+              error: "DEVICE_FLOW_TIMEOUT",
+              message: `Timed out waiting for GitHub device authorization after ${timeoutSec}s. Re-run 'prism login' to try again.`
+            });
+          }
+          await sleepFn(waitMs);
+          simulatedElapsedMs += waitMs;
+          continue;
+        }
+        if (pollErr === "access_denied") {
+          if (isCompleteMode) {
+            clearPendingLoginEntry(pendingFile, origin);
+          }
+          return emitResult(1, {
+            ok: false,
+            exitCode: 1,
+            command: "login",
+            apiUrl,
+            error: "DEVICE_FLOW_DENIED",
+            message: "GitHub device authorization was denied by the user."
+          });
+        }
+        if (pollErr === "expired_token") {
+          if (isCompleteMode) {
+            clearPendingLoginEntry(pendingFile, origin);
+          }
+          return emitResult(1, {
+            ok: false,
+            exitCode: 1,
+            command: "login",
+            apiUrl,
+            error: "DEVICE_FLOW_EXPIRED",
+            message: "GitHub device code expired. Run 'prism login' to start a new authorization flow."
+          });
+        }
+        if (isCompleteMode) {
+          clearPendingLoginEntry(pendingFile, origin);
+        }
+        return emitResult(1, {
+          ok: false,
+          exitCode: 1,
+          command: "login",
+          apiUrl,
+          error: "DEVICE_FLOW_ERROR",
+          message: String(
+            pollData.error_description || pollData.error || `GitHub device authorization failed (HTTP ${pollRes.status}).`
+          )
+        });
+      }
+      const exchangeRes = await safeFetch(fetchFn, `${apiUrl}/api/auth/cli/exchange`, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ github_token: githubAccessToken })
+      });
+      githubAccessToken = null;
+      let exchangeData = {};
+      try {
+        exchangeData = await exchangeRes.json();
+      } catch {
+        exchangeData = {};
+      }
+      if (!exchangeRes.ok) {
+        const errCode = String(
+          exchangeData.error || (exchangeRes.status === 401 ? "AUTH_INVALID" : exchangeRes.status === 501 ? "AUTH_NOT_CONFIGURED" : "TOKEN_EXCHANGE_FAILED")
+        );
+        return emitResult(1, {
+          ok: false,
+          exitCode: 1,
+          command: "login",
+          apiUrl,
+          status: exchangeRes.status,
+          error: errCode,
+          ...Array.isArray(exchangeData.disallowedScopes) ? { disallowedScopes: exchangeData.disallowedScopes } : {},
+          message: String(
+            exchangeData.message || exchangeData.error || `Failed to exchange GitHub token with ${apiUrl} (HTTP ${exchangeRes.status}).`
+          )
+        });
+      }
+      const prismToken = typeof exchangeData.token === "string" ? exchangeData.token.trim() : "";
+      if (!prismToken) {
+        return emitResult(1, {
+          ok: false,
+          exitCode: 1,
+          command: "login",
+          apiUrl,
+          error: "TOKEN_EXCHANGE_FAILED",
+          message: "Prism token exchange response did not include a CLI token."
+        });
+      }
+      const userObj = exchangeData.user && typeof exchangeData.user === "object" ? exchangeData.user : {};
+      const username = typeof userObj.username === "string" ? userObj.username : typeof exchangeData.username === "string" ? exchangeData.username : null;
+      const permission = typeof userObj.permission === "string" ? userObj.permission : typeof exchangeData.permission === "string" ? exchangeData.permission : null;
+      const expiresAt = typeof exchangeData.expires_at === "string" ? exchangeData.expires_at : typeof exchangeData.expiresAt === "string" ? exchangeData.expiresAt : null;
+      const expiresInSec = typeof exchangeData.expires_in === "number" ? exchangeData.expires_in : typeof exchangeData.expiresIn === "number" ? exchangeData.expiresIn : null;
+      const authFile = resolveAuthFilePath(env, io);
+      const store = loadAuthStore(authFile);
+      store.origins[origin] = {
+        token: prismToken,
+        expiresAt,
+        username,
+        permission,
+        savedAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      saveAuthStore(authFile, store);
+      const humanLines = [
+        `Authenticated as ${username ? `@${username}` : "authenticated user"}${permission ? ` (role: ${permission})` : ""} for ${origin}`,
+        `Session expires: ${expiresAt || "unknown"} (saved to ${authFile})`
+      ];
+      return emitResult(0, {
+        ok: true,
+        exitCode: 0,
+        command: "login",
+        apiUrl,
+        username,
+        permission,
+        expiresAt,
+        expiresIn: expiresInSec,
+        authFile,
+        message: humanLines.join("\n")
+      });
+    }
+    if (command === "whoami") {
+      const auth = resolveRequestAuth();
+      if (auth.insecureError) return auth.insecureError;
+      const cred = auth.credential;
+      const reqHeaders = {
+        Accept: "application/json",
+        ...auth.headers
+      };
+      let meRes = await safeFetch(fetchFn, `${apiUrl}/api/auth/cli/me`, {
+        method: "GET",
+        headers: reqHeaders
+      });
+      if (cred?.source === "env:PRISM_GITHUB_TOKEN" && meRes.status === 404) {
+        meRes = await safeFetch(fetchFn, `${apiUrl}/api/auth/github/me`, {
+          method: "GET",
+          headers: reqHeaders
+        });
+      }
+      let meData = {};
+      try {
+        meData = await meRes.json();
+      } catch {
+        meData = {};
+      }
+      if (!cred) {
+        if (meRes.ok && meData.authenticated === true) {
+          const username2 = typeof meData.username === "string" ? meData.username : null;
+          const permission2 = typeof meData.permission === "string" ? meData.permission : null;
+          const playgroundMode = Boolean(meData.playgroundMode);
+          return emitResult(0, {
+            ok: true,
+            exitCode: 0,
+            command: "whoami",
+            authenticated: true,
+            apiUrl,
+            authSource: playgroundMode ? "playground" : "none",
+            authType: String(meData.authType || (playgroundMode ? "playground" : "none")),
+            username: username2,
+            permission: permission2,
+            expiresAt: null,
+            playgroundMode,
+            message: `Authenticated as ${username2 ? `@${username2}` : "anonymous"}${permission2 ? ` (role: ${permission2})` : ""}${playgroundMode ? " [Playground Mode]" : ""} for ${apiUrl}`
+          });
+        }
+        return emitResult(1, {
+          ok: false,
+          exitCode: 1,
+          command: "whoami",
+          authenticated: false,
+          apiUrl,
+          error: "AUTH_REQUIRED",
+          message: `Not authenticated for ${apiUrl}. Run 'prism login' to authenticate.`
+        });
+      }
+      if (meRes.status === 401 || meData.authenticated === false) {
+        return emitResult(1, {
+          ok: false,
+          exitCode: 1,
+          command: "whoami",
+          authenticated: false,
+          apiUrl,
+          authSource: cred.source,
+          authType: cred.authType,
+          error: "AUTH_INVALID",
+          message: String(
+            meData.message || `Authentication credentials for ${apiUrl} are invalid or expired. Run 'prism login' to authenticate.`
+          )
+        });
+      }
+      if (!meRes.ok) {
+        return emitResult(1, {
+          ok: false,
+          exitCode: 1,
+          command: "whoami",
+          authenticated: false,
+          apiUrl,
+          error: "API_WHOAMI_ERROR",
+          message: `Failed to verify authentication with ${apiUrl} (HTTP ${meRes.status}).`
+        });
+      }
+      const username = typeof meData.username === "string" ? meData.username : cred.username ?? null;
+      const permission = typeof meData.permission === "string" ? meData.permission : cred.permission ?? null;
+      const expiresAt = typeof meData.expires_at === "string" ? meData.expires_at : typeof meData.expiresAt === "string" ? meData.expiresAt : cred.expiresAt ?? null;
+      const authType = typeof meData.authType === "string" ? meData.authType : cred.authType;
+      return emitResult(0, {
+        ok: true,
+        exitCode: 0,
+        command: "whoami",
+        authenticated: true,
+        apiUrl,
+        authSource: cred.source,
+        authType,
+        username,
+        permission,
+        expiresAt,
+        message: `Authenticated as ${username ? `@${username}` : "authenticated user"}${permission ? ` (role: ${permission})` : ""} for ${apiUrl} (source: ${cred.source}${expiresAt ? `, expires: ${expiresAt}` : ""})`
+      });
+    }
+    if (command === "logout") {
+      const authFile = resolveAuthFilePath(env, io);
+      const store = loadAuthStore(authFile);
+      const origin = normalizeApiOrigin(apiUrl);
+      const entry = store.origins[origin];
+      let removedLocal = false;
+      let serverRevoked = false;
+      if (entry) {
+        if (isSecureCredentialUrl(apiUrl, Boolean(flags.allowInsecureHttp))) {
+          try {
+            const revokeRes = await safeFetch(fetchFn, `${apiUrl}/api/auth/cli/revoke`, {
+              method: "POST",
+              headers: {
+                Accept: "application/json",
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${entry.token}`
+              },
+              body: JSON.stringify({})
+            });
+            if (revokeRes.ok) {
+              serverRevoked = true;
+            }
+          } catch {
+            serverRevoked = false;
+          }
+        }
+        delete store.origins[origin];
+        saveAuthStore(authFile, store);
+        removedLocal = true;
+      }
+      const logoutMessage = removedLocal ? serverRevoked ? `Logged out from ${origin}: local credentials removed and token revoked on the responding server instance (for fleet-wide revocation across multi-replica deployments, use PRISM_CLI_TOKEN_MIN_IAT or rotate the signing secret).` : `Logged out from ${origin}: local credentials removed (server token revocation was not confirmed).` : `No stored credentials found for ${origin}.`;
+      return emitResult(0, {
+        ok: true,
+        exitCode: 0,
+        command: "logout",
+        apiUrl,
+        removedLocal,
+        serverRevoked,
+        message: logoutMessage
+      });
     }
     if (command === "init") {
       const targetDir = positionals[0] || ".";
@@ -22647,10 +23592,11 @@ async function runPrismCli(argv, io = {}) {
           };
         }
       }
-      const token = resolveGithubToken(env, io.execTokenFn);
+      const auth = resolveRequestAuth();
+      if (auth.insecureError) return auth.insecureError;
       const headers = {
         "Content-Type": "application/json",
-        ...token ? { "X-Prism-Github-Token": token } : {}
+        ...auth.headers
       };
       const succeededRunIds = [];
       const uploadedRuns = [];
@@ -22660,7 +23606,7 @@ async function runPrismCli(argv, io = {}) {
           arm.bundle.baseline_run_id = baselineRunIdToAttach;
         }
         const submitUrl = `${apiUrl}/api/results?targetState=${encodeURIComponent(targetState)}`;
-        let res = await fetchFn(submitUrl, {
+        let res = await safeFetch(fetchFn, submitUrl, {
           method: "POST",
           headers,
           body: JSON.stringify(arm.bundle)
@@ -22674,7 +23620,7 @@ async function runPrismCli(argv, io = {}) {
         const wantsDirectPublish = targetState === "public" || targetState === "promoted";
         if (res.status === 400 && wantsDirectPublish) {
           const fallbackUrl = `${apiUrl}/api/results?targetState=submitted_pending_review`;
-          res = await fetchFn(fallbackUrl, {
+          res = await safeFetch(fetchFn, fallbackUrl, {
             method: "POST",
             headers,
             body: JSON.stringify(arm.bundle)
@@ -22699,7 +23645,7 @@ async function runPrismCli(argv, io = {}) {
         let finalState = String(bodyData.state || targetState);
         if (wantsDirectPublish && finalState !== targetState && serverRunId) {
           const reviewUrl = `${apiUrl}/api/results/${encodeURIComponent(serverRunId)}/review`;
-          const reviewRes = await fetchFn(reviewUrl, {
+          const reviewRes = await safeFetch(fetchFn, reviewUrl, {
             method: "POST",
             headers,
             body: JSON.stringify({
@@ -22745,12 +23691,13 @@ async function runPrismCli(argv, io = {}) {
         arms.length > 1 || experimentId ? effectiveExperimentId : null
       );
       if (failedArms.length > 0 && succeededRunIds.length === 0) {
+        const hasAuthFailure = failedArms.some((a) => a.status === 401);
         return emitResult(1, {
           ok: false,
           exitCode: 1,
           command: "submit",
           error: "API_UPLOAD_ERROR",
-          message: `All ${failedArms.length} arm(s) failed to upload: ${failedArms[0].error}`,
+          message: `All ${failedArms.length} arm(s) failed to upload: ${failedArms[0].error}${hasAuthFailure ? ". Run 'prism login' to authenticate." : ""}`,
           failedArms,
           piiReport
         });
@@ -22789,7 +23736,8 @@ async function runPrismCli(argv, io = {}) {
       });
     }
     if (command === "list") {
-      const token = resolveGithubToken(env, io.execTokenFn);
+      const auth = resolveRequestAuth();
+      if (auth.insecureError) return auth.insecureError;
       const params = new URLSearchParams();
       if (flags.experimentId) params.set("experimentId", flags.experimentId);
       if (flags.status) params.set("status", flags.status);
@@ -22797,9 +23745,9 @@ async function runPrismCli(argv, io = {}) {
       if (flags.limit !== void 0) params.set("limit", String(flags.limit));
       const qs = params.toString();
       const url2 = `${apiUrl}/api/results${qs ? `?${qs}` : ""}`;
-      const res = await fetchFn(url2, {
+      const res = await safeFetch(fetchFn, url2, {
         method: "GET",
-        headers: token ? { "X-Prism-Github-Token": token } : {}
+        headers: auth.headers
       });
       if (!res.ok) {
         return emitResult(1, {
@@ -22807,7 +23755,7 @@ async function runPrismCli(argv, io = {}) {
           exitCode: 1,
           command: "list",
           error: "API_LIST_ERROR",
-          message: `Failed to list results (HTTP ${res.status}).`
+          message: `Failed to list results (HTTP ${res.status}).${res.status === 401 ? " Run 'prism login' to authenticate." : ""}`
         });
       }
       const data = await res.json();
@@ -22850,10 +23798,11 @@ async function runPrismCli(argv, io = {}) {
           message: "Usage: prism get <runId> [--export-dir <dir>] [--json]"
         });
       }
-      const token = resolveGithubToken(env, io.execTokenFn);
-      const res = await fetchFn(`${apiUrl}/api/results/${encodeURIComponent(runId)}`, {
+      const auth = resolveRequestAuth();
+      if (auth.insecureError) return auth.insecureError;
+      const res = await safeFetch(fetchFn, `${apiUrl}/api/results/${encodeURIComponent(runId)}`, {
         method: "GET",
-        headers: token ? { "X-Prism-Github-Token": token } : {}
+        headers: auth.headers
       });
       if (!res.ok) {
         return emitResult(1, {
@@ -22892,12 +23841,14 @@ async function runPrismCli(argv, io = {}) {
       });
     }
     if (command === "compare") {
-      const token = resolveGithubToken(env, io.execTokenFn);
-      const headers = token ? { "X-Prism-Github-Token": token } : {};
+      const auth = resolveRequestAuth();
+      if (auth.insecureError) return auth.insecureError;
+      const headers = auth.headers;
       const targetRunIds = [...positionals];
       const preloadedPayloads = /* @__PURE__ */ new Map();
       if (flags.experimentId && targetRunIds.length === 0) {
-        const listRes = await fetchFn(
+        const listRes = await safeFetch(
+          fetchFn,
           `${apiUrl}/api/results?experimentId=${encodeURIComponent(flags.experimentId)}`,
           { method: "GET", headers }
         );
@@ -22937,7 +23888,7 @@ async function runPrismCli(argv, io = {}) {
           runPayloads.push(preloadedPayloads.get(id));
           continue;
         }
-        const res = await fetchFn(`${apiUrl}/api/results/${encodeURIComponent(id)}`, {
+        const res = await safeFetch(fetchFn, `${apiUrl}/api/results/${encodeURIComponent(id)}`, {
           method: "GET",
           headers
         });
@@ -23018,14 +23969,16 @@ async function runPrismCli(argv, io = {}) {
       });
     }
     if (command === "promote") {
-      const token = resolveGithubToken(env, io.execTokenFn);
+      const auth = resolveRequestAuth();
+      if (auth.insecureError) return auth.insecureError;
       const headers = {
         "Content-Type": "application/json",
-        ...token ? { "X-Prism-Github-Token": token } : {}
+        ...auth.headers
       };
       const targetRunIds = [...positionals];
       if (flags.experimentId && targetRunIds.length === 0) {
-        const listRes = await fetchFn(
+        const listRes = await safeFetch(
+          fetchFn,
           `${apiUrl}/api/results?experimentId=${encodeURIComponent(flags.experimentId)}`,
           { method: "GET", headers }
         );
@@ -23049,7 +24002,7 @@ async function runPrismCli(argv, io = {}) {
       }
       const promoted = [];
       for (const id of targetRunIds) {
-        const res = await fetchFn(`${apiUrl}/api/results/${encodeURIComponent(id)}/promote`, {
+        const res = await safeFetch(fetchFn, `${apiUrl}/api/results/${encodeURIComponent(id)}/promote`, {
           method: "POST",
           headers,
           body: JSON.stringify(flags.status ? { status: flags.status } : {})
@@ -23060,7 +24013,7 @@ async function runPrismCli(argv, io = {}) {
             exitCode: 1,
             command: "promote",
             error: "API_PROMOTE_ERROR",
-            message: `Failed to promote run ${id} (HTTP ${res.status}).`
+            message: `Failed to promote run ${id} (HTTP ${res.status}).${res.status === 401 ? " Run 'prism login' to authenticate." : ""}`
           });
         }
         const data = await res.json();
@@ -23075,14 +24028,16 @@ async function runPrismCli(argv, io = {}) {
       });
     }
     if (command === "review") {
-      const token = resolveGithubToken(env, io.execTokenFn);
+      const auth = resolveRequestAuth();
+      if (auth.insecureError) return auth.insecureError;
       const headers = {
         "Content-Type": "application/json",
-        ...token ? { "X-Prism-Github-Token": token } : {}
+        ...auth.headers
       };
       const targetRunIds = [...positionals];
       if (flags.experimentId && targetRunIds.length === 0) {
-        const listRes = await fetchFn(
+        const listRes = await safeFetch(
+          fetchFn,
           `${apiUrl}/api/results?experimentId=${encodeURIComponent(flags.experimentId)}`,
           { method: "GET", headers }
         );
@@ -23107,7 +24062,7 @@ async function runPrismCli(argv, io = {}) {
       const reviewStatus = flags.status || "public";
       const reviewed = [];
       for (const id of targetRunIds) {
-        const res = await fetchFn(`${apiUrl}/api/results/${encodeURIComponent(id)}/review`, {
+        const res = await safeFetch(fetchFn, `${apiUrl}/api/results/${encodeURIComponent(id)}/review`, {
           method: "POST",
           headers,
           body: JSON.stringify({
@@ -23121,7 +24076,7 @@ async function runPrismCli(argv, io = {}) {
             exitCode: 1,
             command: "review",
             error: "API_REVIEW_ERROR",
-            message: `Failed to review run ${id} (HTTP ${res.status}).`
+            message: `Failed to review run ${id} (HTTP ${res.status}).${res.status === 401 ? " Run 'prism login' to authenticate." : ""}`
           });
         }
         const data = await res.json();
@@ -23146,10 +24101,11 @@ async function runPrismCli(argv, io = {}) {
           message: "Usage: prism fork <runId> [--label <str>] [--tags <t1,t2>] [--output <file>]"
         });
       }
-      const token = resolveGithubToken(env, io.execTokenFn);
-      const res = await fetchFn(`${apiUrl}/api/results/${encodeURIComponent(runId)}`, {
+      const auth = resolveRequestAuth();
+      if (auth.insecureError) return auth.insecureError;
+      const res = await safeFetch(fetchFn, `${apiUrl}/api/results/${encodeURIComponent(runId)}`, {
         method: "GET",
-        headers: token ? { "X-Prism-Github-Token": token } : {}
+        headers: auth.headers
       });
       if (!res.ok) {
         return emitResult(1, {
@@ -23189,9 +24145,28 @@ async function runPrismCli(argv, io = {}) {
       exitCode: 2,
       command,
       error: "UNKNOWN_COMMAND",
-      message: `Unknown command '${command}'. Supported commands: init, scrub, validate, submit, list, get, compare, promote, review, fork.`
+      message: `Unknown command '${command}'. Supported commands: ${SUPPORTED_COMMANDS.join(", ")}.`
     });
   } catch (err) {
+    if (err instanceof UnsafeAuthFileError) {
+      return emitResult(2, {
+        ok: false,
+        exitCode: 2,
+        command,
+        error: "UNSAFE_AUTH_FILE",
+        message: err.message
+      });
+    }
+    if (err instanceof TokenAudienceMismatchError) {
+      return emitResult(2, {
+        ok: false,
+        exitCode: 2,
+        command,
+        error: "TOKEN_AUDIENCE_MISMATCH",
+        tokenAudience: err.tokenAudience,
+        message: err.message
+      });
+    }
     const errMsg = err instanceof Error ? err.message : String(err);
     return emitResult(1, {
       ok: false,
@@ -23220,7 +24195,20 @@ export {
   DEFAULT_API_URL,
   DEFAULT_UI_URL,
   PRISM_CLI_VERSION,
+  TokenAudienceMismatchError,
+  UnsafeAuthFileError,
+  assertNotSymlink,
   createForkedBundle,
+  extractPrismTokenAudience,
+  isSecureCredentialUrl,
+  loadAuthStore,
+  loadPendingLoginStore,
+  normalizeApiOrigin,
   parseCliArgs,
-  runPrismCli
+  resolveAuthCredential,
+  resolveAuthFilePath,
+  resolvePendingLoginFilePath,
+  runPrismCli,
+  saveAuthStore,
+  savePendingLoginStore
 };

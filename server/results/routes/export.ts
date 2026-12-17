@@ -14,6 +14,7 @@
 
 import { Request, Response } from 'express';
 import { validateGitHubToken } from '../../oauth.ts';
+import { resolveRequestIdentity } from '../../cliAuth.ts';
 import { isPlaygroundMode } from '../../iam.ts';
 import { readResultPayload, readResultMetadata } from '../gcs.ts';
 import { storageErrorStatus } from '../backend.ts';
@@ -35,18 +36,19 @@ async function fetchAndAuthorizeResult(req: Request, runId: string): Promise<{
         return { allowed: false, status: 400, error: 'Invalid runId format. Must be a UUID.' };
     }
 
-    const token = req.headers['x-prism-github-token'] as string | undefined;
     let username: string | null = null;
     let permission = 'none';
 
     if (isPlaygroundMode()) {
         username = 'playground-user';
         permission = 'admin';
-    } else if (token) {
+    } else {
         try {
-            const authResult = await validateGitHubToken(token, { cached: true });
-            username = authResult.username;
-            permission = authResult.permission;
+            const authResult = await resolveRequestIdentity(req, validateGitHubToken, { cached: true });
+            if (authResult) {
+                username = authResult.username;
+                permission = authResult.permission;
+            }
         } catch (e: unknown) {
             console.warn('[Results Export API] Invalid session token:', e instanceof Error ? e.message : String(e));
         }
