@@ -15,27 +15,41 @@
 import { Router, Request, Response } from 'express';
 import crypto from 'crypto';
 import { resolveAllowlistRole, PermissionLevel, isPlaygroundMode } from './iam';
+import {
+    extractRequestAuthToken,
+    getCliTokenSigningKey,
+    getCliTokenTtlSeconds,
+    getRequestBaseUrl,
+    isCliDeviceFlowEnabled,
+    isPrismCliToken,
+    mintPrismCliToken,
+    normalizeOrigin,
+    resolveRequestIdentity,
+    revokePrismCliToken
+} from './cliAuth.ts';
 
 export const oauthRouter = Router();
 
-// Environment variables for GitHub OAuth
-const GITHUB_CLIENT_ID = process.env.GITHUB_CLIENT_ID || '';
-const GITHUB_CLIENT_SECRET = process.env.GITHUB_CLIENT_SECRET || '';
+// Dynamic environment variable getters for GitHub OAuth
+const getGitHubClientId = (env: Record<string, string | undefined> = process.env): string =>
+    (env.GITHUB_CLIENT_ID || '').trim();
 
-const getBaseUrl = (req: Request): string => {
-    if (process.env.PUBLIC_URL) {
-        return process.env.PUBLIC_URL.replace(/\/$/, '');
-    }
-    const forwardedHost = req.headers['x-forwarded-host'] as string;
-    const host = forwardedHost || req.get('host');
-    const protocol = (req.headers['x-forwarded-proto'] as string) || req.protocol;
-    return `${protocol}://${host}`;
-};
+const getGitHubClientSecret = (env: Record<string, string | undefined> = process.env): string =>
+    (env.GITHUB_CLIENT_SECRET || '').trim();
+
+const getBaseUrl = (req: Request): string => getRequestBaseUrl(req);
 
 // Check if OAuth is configured
-const isOAuthConfigured = (): boolean => {
-    return !!(GITHUB_CLIENT_ID && GITHUB_CLIENT_SECRET);
+const isOAuthConfigured = (env: Record<string, string | undefined> = process.env): boolean => {
+    return !!(getGitHubClientId(env) && getGitHubClientSecret(env));
 };
+
+function setNoStoreHeaders(res: Response): void {
+    if (typeof res.setHeader === 'function') {
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Pragma', 'no-cache');
+    }
+}
 
 /**
  * The GitHub organization whose admins approve results (and whose members may
@@ -57,6 +71,9 @@ export function githubAdminOrg(env: Record<string, string | undefined> = process
 // Middleware to enforce configuration check
 oauthRouter.use((req: Request, res: Response, next) => {
     if (req.path.startsWith('/api/auth/github')) {
+        if (req.path === '/api/auth/github/me' || req.path === '/api/auth/github/refresh') {
+            setNoStoreHeaders(res);
+        }
         if (isPlaygroundMode() && req.path === '/api/auth/github/me') {
             res.json({
                 authenticated: true,
@@ -108,14 +125,48 @@ export function buildGitHubAuthUrl(clientId: string, redirectUri: string, state:
  * Initiates the GitHub OAuth flow.
  */
 oauthRouter.get('/api/auth/github/login', (req: Request, res: Response) => {
+    setNoStoreHeaders(res);
+    const baseUrl = getBaseUrl(req);
+    if (!baseUrl) {
+        return res.status(400).send('Invalid Host header.');
+    }
     const state = (req.query.state as string) || crypto.randomBytes(16).toString('hex');
-    const redirectUri = `${getBaseUrl(req)}/api/auth/github/callback`;
-    const githubAuthUrl = buildGitHubAuthUrl(GITHUB_CLIENT_ID, redirectUri, state);
+    const redirectUri = `${baseUrl}/api/auth/github/callback`;
+    const githubAuthUrl = buildGitHubAuthUrl(getGitHubClientId(), redirectUri, state);
 
     res.redirect(githubAuthUrl);
 });
 
 type GitHubIdentity = { username: string, permission: PermissionLevel, avatarUrl?: string };
+
+export const ALLOWED_EXCHANGE_SCOPES = new Set(['read:user', 'read:org', 'user:email']);
+
+export class OverscopedGitHubTokenError extends Error {
+    readonly code = 'OVERSCOPED_GITHUB_TOKEN' as const;
+    readonly disallowedScopes: string[];
+
+    constructor(disallowedScopes: string[], message?: string) {
+        super(
+            message ?? (
+                `Refusing to exchange an over-scoped GitHub token (scopes: ${disallowedScopes.join(', ')}). ` +
+                `Use 'prism login' (GitHub App Device Flow) instead.`
+            )
+        );
+        this.name = 'OverscopedGitHubTokenError';
+        this.disallowedScopes = disallowedScopes;
+    }
+}
+
+export class ForeignGitHubTokenError extends Error {
+    readonly code = 'FOREIGN_GITHUB_TOKEN' as const;
+
+    constructor() {
+        super(
+            "GitHub token was not issued to this Prism GitHub App. Run 'prism login' to authenticate via Device Flow."
+        );
+        this.name = 'ForeignGitHubTokenError';
+    }
+}
 
 /**
  * Read routes (list, get, export, and GET/HEAD on /api/gcs) may reuse a validation briefly
@@ -167,8 +218,79 @@ export async function validateGitHubToken(token: string, { cached = false }: { c
     return identity;
 }
 
+/**
+ * Validates a GitHub token for one-time exchange into a scoped Prism CLI token.
+ * Rejects over-scoped classic OAuth/PAT tokens (any `X-OAuth-Scopes` outside
+ * `ALLOWED_EXCHANGE_SCOPES`), while allowing GitHub App user tokens (`ghu_*`)
+ * which return no `X-OAuth-Scopes` header.
+ */
+export async function validateGitHubTokenForExchange(
+    token: string,
+    env: Record<string, string | undefined> = process.env
+): Promise<GitHubIdentity> {
+    if (isPlaygroundMode()) {
+        return { username: 'anonymous', permission: 'admin' };
+    }
+    return (await fetchGitHubIdentity(token, { rejectOverscoped: true, env })).identity;
+}
+
 /** `definitive` is false when a permission lookup failed and the result fell back to less. */
-async function fetchGitHubIdentity(token: string): Promise<{ identity: GitHubIdentity; definitive: boolean }> {
+async function fetchGitHubIdentity(
+    token: string,
+    options: { rejectOverscoped?: boolean; env?: Record<string, string | undefined> } = {}
+): Promise<{ identity: GitHubIdentity; definitive: boolean }> {
+    const env = options.env ?? process.env;
+
+    if (options.rejectOverscoped && env.PRISM_ALLOW_OVERSCOPED_GITHUB_TOKENS !== 'true') {
+        // Fine-grained PATs omit X-OAuth-Scopes and cannot be scope-audited; reject immediately.
+        if (token.startsWith('github_pat_')) {
+            throw new OverscopedGitHubTokenError(
+                ['fine-grained-pat'],
+                "Refusing to exchange a fine-grained GitHub PAT (github_pat_*) because GitHub omits X-OAuth-Scopes and its permissions cannot be scope-audited. Run 'prism login' (GitHub App Device Flow) instead."
+            );
+        }
+
+        // Verify token ownership against Prism's configured GitHub App (fail closed if missing credentials).
+        const clientId = getGitHubClientId(env);
+        const clientSecret = getGitHubClientSecret(env);
+        if (!clientId || !clientSecret) {
+            throw new Error('GitHub App credentials (GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET) are required to verify token ownership.');
+        }
+        const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
+        const appCheckResponse = await fetch(
+            `https://api.github.com/applications/${encodeURIComponent(clientId)}/token`,
+            {
+                method: 'POST',
+                headers: {
+                    'Authorization': `Basic ${basicAuth}`,
+                    'Accept': 'application/vnd.github+json',
+                    'Content-Type': 'application/json',
+                    'User-Agent': 'llm-d-prism'
+                },
+                body: JSON.stringify({ access_token: token })
+            }
+        );
+
+        if (appCheckResponse.status === 404 || appCheckResponse.status === 422) {
+            throw new ForeignGitHubTokenError();
+        }
+        if (!appCheckResponse.ok) {
+            throw new Error('Failed to verify GitHub App token ownership.');
+        }
+
+        const appCheckData = await appCheckResponse.json() as { scopes?: unknown };
+        if (Array.isArray(appCheckData?.scopes)) {
+            const appScopes = appCheckData.scopes
+                .filter((s): s is string => typeof s === 'string')
+                .map(s => s.trim().toLowerCase())
+                .filter(Boolean);
+            const disallowedAppScopes = appScopes.filter(s => !ALLOWED_EXCHANGE_SCOPES.has(s));
+            if (disallowedAppScopes.length > 0) {
+                throw new OverscopedGitHubTokenError(disallowedAppScopes);
+            }
+        }
+    }
+
     // No test or mock tokens here: anything this accepts is accepted in production too.
     const userResponse = await fetch('https://api.github.com/user', {
         headers: {
@@ -181,6 +303,18 @@ async function fetchGitHubIdentity(token: string): Promise<{ identity: GitHubIde
         throw new Error(`Invalid GitHub token: ${userResponse.statusText}`);
     }
 
+    if (options.rejectOverscoped && env.PRISM_ALLOW_OVERSCOPED_GITHUB_TOKENS !== 'true') {
+        const rawScopes = userResponse.headers?.get?.('x-oauth-scopes') || '';
+        const scopes = rawScopes
+            .split(',')
+            .map(scope => scope.trim().toLowerCase())
+            .filter(Boolean);
+        const disallowedScopes = scopes.filter(scope => !ALLOWED_EXCHANGE_SCOPES.has(scope));
+        if (disallowedScopes.length > 0) {
+            throw new OverscopedGitHubTokenError(disallowedScopes);
+        }
+    }
+
     const userData = await userResponse.json() as { login: string, avatar_url?: string };
     const username = userData.login;
 
@@ -189,7 +323,7 @@ async function fetchGitHubIdentity(token: string): Promise<{ identity: GitHubIde
     let orgRole: PermissionLevel = 'none';
     let orgLookupComplete = true;
     const encodedUsername = encodeURIComponent(username);
-    const adminOrg = githubAdminOrg();
+    const adminOrg = githubAdminOrg(env);
     if (adminOrg) {
         const encodedOrg = encodeURIComponent(adminOrg);
         try {
@@ -262,6 +396,12 @@ async function fetchGitHubIdentity(token: string): Promise<{ identity: GitHubIde
  * Exchanges code for token, and redirects back to the frontend with the token.
  */
 oauthRouter.get('/api/auth/github/callback', async (req: Request, res: Response) => {
+    setNoStoreHeaders(res);
+    const baseUrl = getBaseUrl(req);
+    if (!baseUrl) {
+        return res.status(400).send('Invalid Host header.');
+    }
+
     const { code, state } = req.query;
 
     if (!code) {
@@ -277,8 +417,8 @@ oauthRouter.get('/api/auth/github/callback', async (req: Request, res: Response)
                 'Accept': 'application/json'
             },
             body: JSON.stringify({
-                client_id: GITHUB_CLIENT_ID,
-                client_secret: GITHUB_CLIENT_SECRET,
+                client_id: getGitHubClientId(),
+                client_secret: getGitHubClientSecret(),
                 code
             })
         });
@@ -318,7 +458,7 @@ oauthRouter.get('/api/auth/github/callback', async (req: Request, res: Response)
         hashParams += `&state=${encodeURIComponent(state as string || '')}`;
 
         // Redirect back to the frontend manage-benchmarks view with the token details
-        res.redirect(`${getBaseUrl(req)}/?view=manage-benchmarks#${hashParams}`);
+        res.redirect(`${baseUrl}/?view=manage-benchmarks#${hashParams}`);
     } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error));
         console.error('OAuth Callback Error:', err);
@@ -331,6 +471,7 @@ oauthRouter.get('/api/auth/github/callback', async (req: Request, res: Response)
  * Refreshes an expired GitHub access token using a refresh token.
  */
 oauthRouter.post('/api/auth/github/refresh', async (req: Request, res: Response) => {
+    setNoStoreHeaders(res);
     const { refresh_token } = req.body;
     if (!refresh_token) {
         res.status(400).json({ error: 'Refresh token is required.' });
@@ -345,8 +486,8 @@ oauthRouter.post('/api/auth/github/refresh', async (req: Request, res: Response)
                 'Accept': 'application/json'
             },
             body: JSON.stringify({
-                client_id: GITHUB_CLIENT_ID,
-                client_secret: GITHUB_CLIENT_SECRET,
+                client_id: getGitHubClientId(),
+                client_secret: getGitHubClientSecret(),
                 grant_type: 'refresh_token',
                 refresh_token
             })
@@ -385,9 +526,10 @@ oauthRouter.post('/api/auth/github/refresh', async (req: Request, res: Response)
 /**
  * GET /api/auth/github/me
  * Returns current authenticated user metadata and permission levels.
- * Expects X-Prism-Github-Token header.
+ * Accepts X-Prism-Github-Token header or Authorization: Bearer prism_cli_v1... token.
  */
 oauthRouter.get('/api/auth/github/me', async (req: Request, res: Response) => {
+    setNoStoreHeaders(res);
     if (isPlaygroundMode()) {
         return res.json({
             authenticated: true,
@@ -399,8 +541,8 @@ oauthRouter.get('/api/auth/github/me', async (req: Request, res: Response) => {
         });
     }
 
-    const token = req.headers['x-prism-github-token'] as string;
-    if (!token) {
+    const extracted = extractRequestAuthToken(req);
+    if (!extracted) {
         return res.json({
             authenticated: false,
             configured: true,
@@ -410,14 +552,22 @@ oauthRouter.get('/api/auth/github/me', async (req: Request, res: Response) => {
     }
 
     try {
-        const { username, permission, avatarUrl } = await validateGitHubToken(token);
-        
+        const identity = await resolveRequestIdentity(req, validateGitHubToken);
+        if (!identity) {
+            return res.json({
+                authenticated: false,
+                configured: true,
+                username: null,
+                permission: 'none'
+            });
+        }
+
         res.json({
             authenticated: true,
             configured: true,
-            username,
-            permission,
-            avatarUrl
+            username: identity.username,
+            permission: identity.permission,
+            avatarUrl: identity.avatarUrl
         });
     } catch (error) {
         console.error('Error resolving session details:', error);
@@ -433,12 +583,296 @@ oauthRouter.get('/api/auth/github/me', async (req: Request, res: Response) => {
 
 /**
  * POST /api/auth/github/logout
- * Logs out the user. The session is client-side; the server only forgets its cached
- * validation of the token the client sends (X-Prism-Github-Token), if any.
+ * Logs out the user. Forgets any cached GitHub token validation or revokes a Prism CLI token.
  */
 oauthRouter.post('/api/auth/github/logout', (req: Request, res: Response) => {
-    const token = req.headers['x-prism-github-token'];
-    if (typeof token === 'string' && token) forgetGitHubToken(token);
+    setNoStoreHeaders(res);
+    const extracted = extractRequestAuthToken(req);
+    if (extracted) {
+        if (extracted.kind === 'prism-cli') {
+            const expectedAudience = normalizeOrigin(getBaseUrl(req));
+            if (!expectedAudience) {
+                return res.status(400).json({ error: 'Unable to determine server origin for token revocation.' });
+            }
+            try {
+                revokePrismCliToken(extracted.token, { expectedAudience });
+            } catch {
+                // Ignore invalid or mismatched-audience CLI tokens on logout
+            }
+        } else {
+            forgetGitHubToken(extracted.token);
+        }
+    }
     res.json({ success: true });
+});
+
+const isCliExchangeConfigured = (): boolean => {
+    if (!getCliTokenSigningKey()) return false;
+    if (process.env.PRISM_ALLOW_OVERSCOPED_GITHUB_TOKENS === 'true') return true;
+    return isOAuthConfigured();
+};
+
+/**
+ * GET /api/auth/cli/config
+ * Public discovery endpoint for CLI GitHub Device Flow configuration.
+ */
+oauthRouter.get('/api/auth/cli/config', (_req: Request, res: Response) => {
+    setNoStoreHeaders(res);
+    const clientId = getGitHubClientId();
+    const playgroundMode = isPlaygroundMode();
+    const exchangeConfigured = isCliExchangeConfigured();
+    const configured = playgroundMode || exchangeConfigured;
+
+    res.status(200).json({
+        configured,
+        deviceFlowEnabled: isCliDeviceFlowEnabled() && (playgroundMode || exchangeConfigured),
+        githubClientId: clientId || null,
+        tokenTtlSeconds: getCliTokenTtlSeconds(),
+        adminTokenTtlSeconds: getCliTokenTtlSeconds(process.env, 'admin'),
+        playgroundMode,
+        endpoints: {
+            exchange: '/api/auth/cli/exchange',
+            me: '/api/auth/cli/me',
+            revoke: '/api/auth/cli/revoke'
+        }
+    });
+});
+
+/**
+ * POST /api/auth/cli/exchange
+ * Exchanges a minimal-scope GitHub token (from Device Flow) once for a short-lived,
+ * audience-bound Prism CLI Bearer token. Immediately discards the GitHub token.
+ */
+oauthRouter.post('/api/auth/cli/exchange', async (req: Request, res: Response) => {
+    setNoStoreHeaders(res);
+    const playgroundMode = isPlaygroundMode();
+    const bodyToken = typeof req.body?.github_token === 'string' ? req.body.github_token.trim() : '';
+    const headerToken = typeof req.headers?.['x-prism-github-token'] === 'string'
+        ? req.headers['x-prism-github-token'].trim()
+        : '';
+    const githubToken = bodyToken || headerToken;
+
+    if (playgroundMode && !githubToken) {
+        const signingKey = getCliTokenSigningKey();
+        const audience = normalizeOrigin(getBaseUrl(req)) || 'http://localhost';
+        if (signingKey) {
+            const minted = mintPrismCliToken({
+                username: 'anonymous',
+                permission: 'admin',
+                avatarUrl: '/api/avatar/anonymous',
+                audience,
+                ttlSeconds: getCliTokenTtlSeconds(process.env, 'admin'),
+                signingKey
+            });
+            return res.status(200).json({
+                token: minted.token,
+                token_type: 'Bearer',
+                expires_in: minted.expiresIn,
+                expires_at: minted.expiresAt,
+                audience: minted.payload.aud,
+                playgroundMode: true,
+                user: {
+                    username: 'anonymous',
+                    permission: 'admin',
+                    avatarUrl: '/api/avatar/anonymous'
+                }
+            });
+        }
+
+        return res.status(200).json({
+            playgroundMode: true,
+            authenticated: true,
+            token: null,
+            user: {
+                username: 'anonymous',
+                permission: 'admin',
+                avatarUrl: '/api/avatar/anonymous'
+            }
+        });
+    }
+
+    const signingKey = getCliTokenSigningKey();
+    if (!signingKey || !isCliExchangeConfigured()) {
+        return res.status(501).json({
+            error: 'CLI token authentication is not configured on this server.'
+        });
+    }
+
+    if (!playgroundMode && !isCliDeviceFlowEnabled()) {
+        return res.status(403).json({
+            error: 'DEVICE_FLOW_DISABLED',
+            message: 'CLI Device Flow token exchange is disabled on this server.'
+        });
+    }
+
+    if (!githubToken) {
+        return res.status(400).json({
+            error: 'Missing github_token in request body.'
+        });
+    }
+
+    if (isPrismCliToken(githubToken)) {
+        return res.status(400).json({
+            error: 'INVALID_GITHUB_TOKEN_TYPE',
+            message: "Cannot exchange a Prism CLI token; provide a GitHub App token via 'prism login'."
+        });
+    }
+
+    try {
+        const identity = await validateGitHubTokenForExchange(githubToken);
+        const audience = normalizeOrigin(getBaseUrl(req));
+        if (!audience) {
+            return res.status(400).json({
+                error: 'Unable to determine server origin for token audience.'
+            });
+        }
+
+        const minted = mintPrismCliToken({
+            username: identity.username,
+            permission: identity.permission,
+            avatarUrl: identity.avatarUrl,
+            audience,
+            ttlSeconds: getCliTokenTtlSeconds(process.env, identity.permission),
+            signingKey
+        });
+
+        return res.status(200).json({
+            token: minted.token,
+            token_type: 'Bearer',
+            expires_in: minted.expiresIn,
+            expires_at: minted.expiresAt,
+            audience: minted.payload.aud,
+            user: {
+                username: identity.username,
+                permission: identity.permission,
+                avatarUrl: identity.avatarUrl
+            }
+        });
+    } catch (error: unknown) {
+        if (error instanceof ForeignGitHubTokenError) {
+            return res.status(400).json({
+                error: error.code,
+                message: error.message
+            });
+        }
+        if (error instanceof OverscopedGitHubTokenError) {
+            return res.status(400).json({
+                error: error.code,
+                message: error.message,
+                disallowedScopes: error.disallowedScopes
+            });
+        }
+        const msg = error instanceof Error ? error.message : 'Invalid or expired GitHub token';
+        console.warn('CLI token exchange failed:', msg);
+        return res.status(401).json({
+            error: 'Invalid or expired GitHub token.'
+        });
+    }
+});
+
+/**
+ * GET /api/auth/cli/me
+ * Validates the caller's Prism CLI Bearer token (or legacy X-Prism-Github-Token)
+ * and returns authenticated identity metadata.
+ */
+oauthRouter.get('/api/auth/cli/me', async (req: Request, res: Response) => {
+    setNoStoreHeaders(res);
+    if (isPlaygroundMode()) {
+        return res.status(200).json({
+            authenticated: true,
+            configured: true,
+            authType: 'playground',
+            username: 'anonymous',
+            permission: 'admin',
+            avatarUrl: '/api/avatar/anonymous',
+            playgroundMode: true
+        });
+    }
+
+    const configured = Boolean(isOAuthConfigured() || getCliTokenSigningKey());
+    const extracted = extractRequestAuthToken(req);
+    if (!extracted) {
+        return res.status(200).json({
+            authenticated: false,
+            configured,
+            username: null,
+            permission: 'none'
+        });
+    }
+
+    try {
+        const identity = await resolveRequestIdentity(req, validateGitHubToken);
+        if (!identity) {
+            return res.status(200).json({
+                authenticated: false,
+                configured,
+                username: null,
+                permission: 'none'
+            });
+        }
+
+        return res.status(200).json({
+            authenticated: true,
+            configured: true,
+            authType: identity.authType,
+            username: identity.username,
+            permission: identity.permission,
+            avatarUrl: identity.avatarUrl,
+            ...(identity.expiresAt ? { expires_at: identity.expiresAt } : {}),
+            ...(identity.audience ? { audience: identity.audience } : {}),
+            ...(identity.jti ? { jti: identity.jti } : {})
+        });
+    } catch (error: unknown) {
+        const msg = error instanceof Error ? error.message : 'Invalid or expired token';
+        return res.status(401).json({
+            authenticated: false,
+            configured: true,
+            username: null,
+            permission: 'none',
+            error: msg
+        });
+    }
+});
+
+/**
+ * POST /api/auth/cli/revoke
+ * Revokes a Prism CLI token (by jti) or forgets a cached GitHub token.
+ */
+oauthRouter.post('/api/auth/cli/revoke', (req: Request, res: Response) => {
+    setNoStoreHeaders(res);
+    const extracted = extractRequestAuthToken(req);
+    const bodyToken = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+
+    let kind: 'prism-cli' | 'github' | null = null;
+    let token = '';
+
+    if (extracted) {
+        kind = extracted.kind;
+        token = extracted.token;
+    } else if (bodyToken) {
+        kind = isPrismCliToken(bodyToken) ? 'prism-cli' : 'github';
+        token = bodyToken;
+    }
+
+    if (!token || !kind) {
+        return res.status(400).json({ error: 'Missing token to revoke.' });
+    }
+
+    if (kind === 'prism-cli') {
+        const expectedAudience = normalizeOrigin(getBaseUrl(req));
+        if (!expectedAudience) {
+            return res.status(400).json({ error: 'Unable to determine server origin for token revocation.' });
+        }
+        try {
+            const result = revokePrismCliToken(token, { expectedAudience });
+            return res.status(200).json(result);
+        } catch (error: unknown) {
+            const msg = error instanceof Error ? error.message : 'Invalid Prism CLI token.';
+            return res.status(400).json({ error: msg });
+        }
+    }
+
+    forgetGitHubToken(token);
+    return res.status(200).json({ revoked: true });
 });
 

@@ -328,6 +328,62 @@ describe('piiScrubber', () => {
             expect(JSON.parse(jsonRes.text).env[0].value).toBe('[REDACTED_PRIVATE_KEY]');
             expect(jsonRes.findings.find((f) => f.category === 'secret')?.count).toBe(1);
         });
+
+        it('redacts Prism CLI tokens (prism_cli_v1.<payload>.<sig>) and PRISM_TOKEN inline assignments', () => {
+            const fakePrismTok = 'prism_cli_v1.eyJ2IjoxLCJzdWIiOiJvY3RvY2F0In0.aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789_-';
+            const raw = [
+                `Standalone token: ${fakePrismTok}`,
+                `Authorization: Bearer ${fakePrismTok}`,
+                'Env export: PRISM_TOKEN="custom_inline_prism_secret_123"',
+                'Legacy env: PRISM_GITHUB_TOKEN=legacy_secret_value_456',
+            ].join('\n');
+
+            const { text, findings } = scrubTextPii(raw);
+
+            expect(text).not.toContain(fakePrismTok);
+            expect(text).not.toContain('prism_cli_v1.');
+            expect(text).not.toContain('custom_inline_prism_secret_123');
+            expect(text).not.toContain('legacy_secret_value_456');
+            expect(text).toContain('Standalone token: [REDACTED_SECRET]');
+            expect(text).toContain('Authorization: Bearer [REDACTED_SECRET]');
+            expect(text).toContain('PRISM_TOKEN="[REDACTED_SECRET]"');
+            expect(text).toContain('PRISM_GITHUB_TOKEN=[REDACTED_SECRET]');
+
+            const secretFinding = findings.find((f) => f.category === 'secret');
+            expect(secretFinding).toBeDefined();
+            expect(secretFinding.count).toBe(4);
+        });
+
+        it('redacts underscore-prefixed and trailing-hyphen Prism CLI tokens plus inline PRISM_CLI_TOKEN_SECRET, GITHUB_CLIENT_SECRET, and DEVICE_CODE', () => {
+            const trailingHyphenTok = 'prism_cli_v1.eyJ2IjoxLCJhdWQiOiJodHRwczovL3ByaXNtLmxsbS1kLmFpIn0.sig_ABC123-';
+            const prefixedTok = 'prefix_prism_cli_v1.eyJ2IjoxfQ.tailSig-';
+            const raw = [
+                `Prefixed: ${prefixedTok}`,
+                `Trailing hyphen: ${trailingHyphenTok}`,
+                'Signing secret: PRISM_CLI_TOKEN_SECRET="super_secret_hmac_key_0123456789"',
+                'OAuth secret: GITHUB_CLIENT_SECRET=gh_client_secret_value_abcdef',
+                'Pending code: DEVICE_CODE=opaque_device_code_987654',
+            ].join('\n');
+
+            const { text, findings } = scrubTextPii(raw);
+
+            expect(text).not.toContain('prism_cli_v1.');
+            expect(text).not.toContain('tailSig-');
+            expect(text).not.toContain('sig_ABC123-');
+            expect(text).not.toContain('super_secret_hmac_key_0123456789');
+            expect(text).not.toContain('gh_client_secret_value_abcdef');
+            expect(text).not.toContain('opaque_device_code_987654');
+
+            expect(text).toContain('Prefixed: prefix_[REDACTED_SECRET]');
+            expect(text).toContain('Trailing hyphen: [REDACTED_SECRET]');
+            expect(text).toContain('PRISM_CLI_TOKEN_SECRET="[REDACTED_SECRET]"');
+            expect(text).toContain('GITHUB_CLIENT_SECRET=[REDACTED_SECRET]');
+            expect(text).toContain('DEVICE_CODE=[REDACTED_SECRET]');
+
+            const secretFinding = findings.find((f) => f.category === 'secret');
+            expect(secretFinding).toBeDefined();
+            expect(secretFinding.count).toBe(5);
+        });
     });
 
     describe('scrubObjectPii & scrubBundlePii', () => {
@@ -544,6 +600,60 @@ describe('piiScrubber', () => {
                 'spec.template.spec.containers[0].env[0].value',
                 'spec.template.spec.containers[0].env[1].value',
             ]);
+        });
+
+        it('redacts Prism CLI tokens and prism_token keys in scrubObjectPii and scrubBundlePii', () => {
+            const fakePrismTok = 'prism_cli_v1.eyJ2IjoxLCJzdWIiOiJvY3RvY2F0In0.sig_ABC123xyz_789';
+            const bundle = {
+                runId: '5f8c8b73-049e-4e4b-bb66-e8e08d6d63c5',
+                runLabel: `Debug run with ${fakePrismTok}`,
+                metadata: {
+                    prism_token: 'raw_prism_token_key_val',
+                    prismToken: 'camel_prism_token_key_val',
+                    prism_github_token: 'raw_legacy_github_token_val',
+                    device_code: 'raw_device_code_val',
+                    deviceCode: 'camel_device_code_val',
+                },
+                entries: [
+                    {
+                        run_id: '5f8c8b73-049e-4e4b-bb66-e8e08d6d63c5',
+                        filename: 'stage_0.yaml',
+                        raw_report: {
+                            run: {
+                                description: `Header Authorization: Bearer ${fakePrismTok}`,
+                            },
+                        },
+                    },
+                ],
+            };
+
+            const objRes = scrubObjectPii(bundle);
+            expect(objRes.data.runLabel).toBe('Debug run with [REDACTED_SECRET]');
+            expect(objRes.data.metadata.prism_token).toBe('[REDACTED_SECRET]');
+            expect(objRes.data.metadata.prismToken).toBe('[REDACTED_SECRET]');
+            expect(objRes.data.metadata.prism_github_token).toBe('[REDACTED_SECRET]');
+            expect(objRes.data.metadata.device_code).toBe('[REDACTED_SECRET]');
+            expect(objRes.data.metadata.deviceCode).toBe('[REDACTED_SECRET]');
+            expect(objRes.data.entries[0].raw_report.run.description).toBe(
+                'Header Authorization: Bearer [REDACTED_SECRET]'
+            );
+            expect(objRes.piiReport.categories.secret).toBe(7);
+
+            const bundleRes = scrubBundlePii(bundle);
+            expect(JSON.stringify(bundleRes.bundle)).not.toContain(fakePrismTok);
+            expect(JSON.stringify(bundleRes.bundle)).not.toContain('raw_prism_token_key_val');
+            expect(JSON.stringify(bundleRes.bundle)).not.toContain('raw_device_code_val');
+            expect(JSON.stringify(bundleRes.bundle)).not.toContain('camel_device_code_val');
+            expect(bundleRes.bundle.pii_scrub_summary.total_redactions).toBe(7);
+            expect(bundleRes.bundle.pii_scrub_summary.categories.secret).toBe(7);
+
+            // JSON-quoted secrets embedded inside plain-text log lines (NEW-07)
+            const logLine = '2026-12-17 INFO payload={"device_code": "dev_secret_json_999", "GITHUB_CLIENT_SECRET": "ghs_inline_json_secret"}';
+            const logRes = scrubTextPii(logLine);
+            expect(logRes.text).not.toContain('dev_secret_json_999');
+            expect(logRes.text).not.toContain('ghs_inline_json_secret');
+            expect(logRes.text).toContain('"device_code": "[REDACTED_SECRET]"');
+            expect(logRes.text).toContain('"GITHUB_CLIENT_SECRET": "[REDACTED_SECRET]"');
         });
     });
 });
