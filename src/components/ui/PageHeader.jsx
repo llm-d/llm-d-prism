@@ -75,6 +75,7 @@ export function PageHeader({
     kicker,
     badge,
     onNavigateBack,
+    backLabel = 'Home',
     actions,
     className,
 }) {
@@ -92,11 +93,11 @@ export function PageHeader({
                         <button
                             type="button"
                             onClick={onNavigateBack}
-                            aria-label="Back to Home"
+                            aria-label={`Back to ${backLabel}`}
                             className="inline-flex items-center gap-1.5 rounded-full border border-zinc-300 bg-white/95 px-3 py-1 text-xs font-medium text-zinc-700 hover:text-zinc-900 hover:border-zinc-400 transition-colors shadow-xs"
                         >
                             <ArrowLeft className="h-3.5 w-3.5" />
-                            <span>Home</span>
+                            <span>{backLabel}</span>
                         </button>
                     )}
                     {kicker && (

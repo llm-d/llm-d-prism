@@ -208,7 +208,7 @@ All from `import { ... } from './ui'` (or the relative path to `src/components/u
 | `StatCard` | `icon, title, value, details[], onClick, active` | KPI cards (clickable = filter card) |
 | `EmptyState` | `icon, title, message, action` | "No data" markup |
 | `Spinner` / `LoadingState` | `size` / `label, fullPage` | inline `animate-spin` loaders; `fullPage` = pre-data dashboard shell |
-| `PageHeader` | `kicker, title, subtitle, badge, onNavigateBack, actions, children` | editorial in-flow page hero with `HeroCurvesBg` |
+| `PageHeader` | `kicker, title, subtitle, badge, onNavigateBack, backLabel, actions, children` | editorial in-flow page hero with `HeroCurvesBg` |
 | `WellLitHeader` | `kicker, title, subtitle, badgeText, onNavigateBack, customShare, children` | editorial hero for Well-lit Path dashboards |
 | `HeroCurvesBg` | `className` | subtle accent perspective-fan SVG backdrop |
 | `SectionLabel` | `tone: accent\|muted`, `children` | section kicker (`kicker` utility + accent color) |
