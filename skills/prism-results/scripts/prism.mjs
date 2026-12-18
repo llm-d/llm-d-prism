@@ -2653,6 +2653,161 @@ function isSensitivePropertyKey(key) {
   }
   return false;
 }
+var REDACTION_MARKER_PATTERN = /^\[REDACTED_(?:SECRET|PRIVATE_KEY)\]$/;
+function isRedactedOrEmpty(value) {
+  const trimmed = value.trim();
+  return trimmed === "" || REDACTION_MARKER_PATTERN.test(trimmed);
+}
+function isPlainNull(scalar) {
+  return !scalar.quote && /^(?:null|Null|NULL|~)$/.test(scalar.value.trim());
+}
+function readScalar(text, start, stopChars = "") {
+  const quote = text[start];
+  if (quote === '"' || quote === "'") {
+    let i2 = start + 1;
+    while (i2 < text.length) {
+      if (quote === '"' && text[i2] === "\\") {
+        i2 += 2;
+        continue;
+      }
+      if (text[i2] === quote) {
+        if (quote === "'" && text[i2 + 1] === "'") {
+          i2 += 2;
+          continue;
+        }
+        return { start, end: i2 + 1, value: text.slice(start + 1, i2), quote };
+      }
+      i2 += 1;
+    }
+    return { start, end: text.length, value: text.slice(start + 1), quote };
+  }
+  let i = start;
+  while (i < text.length && text[i] !== "\n" && text[i] !== "\r" && !stopChars.includes(text[i]) && !(text[i] === "#" && i > start && /\s/.test(text[i - 1]))) {
+    i += 1;
+  }
+  let end = i;
+  while (end > start && /[ \t]/.test(text[end - 1])) end -= 1;
+  return { start, end, value: text.slice(start, end), quote: "" };
+}
+function skipInlineSpace(text, pos) {
+  while (pos < text.length && (text[pos] === " " || text[pos] === "	")) pos += 1;
+  return pos;
+}
+var YAML_LINE_LEAD = /^([ \t]*)(-[ \t]+)?/;
+var YAML_ENV_KEY = /^([ \t]*)(-[ \t]+)?(["']?)(name|value)\3[ \t]*:(?=[ \t\r]|$)/;
+function yamlLineShape(line) {
+  const m = YAML_LINE_LEAD.exec(line);
+  const lead = m[1].length;
+  const body = line.slice(m[0].length).replace(/\r$/, "");
+  return {
+    lead,
+    keyCol: lead + (m[2] ? m[2].length : 0),
+    hasDash: Boolean(m[2]),
+    skip: body.trim() === "" || !m[2] && body.trimStart().startsWith("#")
+  };
+}
+function yamlContinuationEnd(lines, from, col) {
+  let end = from;
+  for (let j = from; j < lines.length; j += 1) {
+    const shape = yamlLineShape(lines[j]);
+    if (shape.skip && lines[j].trim() === "") continue;
+    if (shape.lead <= col) break;
+    end = j + 1;
+  }
+  return end;
+}
+function redactYamlEnvValue(lines, valueIdx, col, record2) {
+  const line = lines[valueIdx];
+  const cr = line.endsWith("\r") ? "\r" : "";
+  const m = YAML_ENV_KEY.exec(line);
+  const pos = skipInlineSpace(line, m[0].length);
+  const rest = line.slice(pos).replace(/\r$/, "");
+  if (rest === "" || rest.startsWith("#") || /^[|>][-+0-9]*[ \t]*(?:#.*)?$/.test(rest)) {
+    const end = yamlContinuationEnd(lines, valueIdx + 1, col);
+    const body = lines.slice(valueIdx + 1, end);
+    if (body.length === 0 || isRedactedOrEmpty(body.join("\n"))) return 0;
+    const first = body.find((l) => l.trim() !== "");
+    const indent = YAML_LINE_LEAD.exec(first)[1];
+    record2(body.join("\n").trim());
+    lines.splice(valueIdx + 1, body.length, `${indent}[REDACTED_SECRET]${cr}`);
+    return body.length - 1;
+  }
+  const joined = lines.slice(valueIdx).join("\n");
+  const scalar = readScalar(joined, pos);
+  if (isRedactedOrEmpty(scalar.value) || isPlainNull(scalar)) return 0;
+  let consumed = joined.slice(0, scalar.end).split("\n").length - 1;
+  let lastLine = valueIdx + consumed;
+  let tail = lines[lastLine].slice(scalar.end - (joined.lastIndexOf("\n", scalar.end - 1) + 1));
+  if (!scalar.quote) {
+    const end = yamlContinuationEnd(lines, valueIdx + 1, col);
+    if (end > valueIdx + 1) {
+      lastLine = end - 1;
+      consumed = lastLine - valueIdx;
+      tail = cr;
+    }
+  }
+  record2(scalar.value);
+  const replacement = `${line.slice(0, pos)}${scalar.quote}[REDACTED_SECRET]${scalar.quote}${tail}`;
+  lines.splice(valueIdx, consumed + 1, replacement);
+  return consumed;
+}
+function redactYamlBlockEnvEntries(text, record2) {
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i += 1) {
+    const m = YAML_ENV_KEY.exec(lines[i]);
+    if (!m || m[4] !== "name") continue;
+    const nameScalar = readScalar(lines[i], skipInlineSpace(lines[i], m[0].length));
+    if (!isSensitivePropertyKey(nameScalar.value)) continue;
+    const { keyCol: col, hasDash } = yamlLineShape(lines[i]);
+    let start = i;
+    if (!hasDash) {
+      for (let j = i - 1; j >= 0; j -= 1) {
+        const shape = yamlLineShape(lines[j]);
+        if (shape.skip || shape.lead > col) continue;
+        if (shape.keyCol !== col) break;
+        start = j;
+        if (shape.hasDash) break;
+      }
+    }
+    let valueIdx = -1;
+    for (let j = start; j < lines.length; j += 1) {
+      const shape = yamlLineShape(lines[j]);
+      if (j > i && !shape.skip && (shape.lead < col || shape.hasDash && shape.lead <= col)) break;
+      if (j > start && j !== i && shape.hasDash && shape.keyCol === col) break;
+      if (shape.keyCol !== col || shape.skip) continue;
+      const km = YAML_ENV_KEY.exec(lines[j]);
+      if (km && km[4] === "value") {
+        valueIdx = j;
+        break;
+      }
+    }
+    if (valueIdx < 0) continue;
+    const removed = redactYamlEnvValue(lines, valueIdx, col, record2);
+    if (valueIdx < i) i -= removed;
+  }
+  return lines.join("\n");
+}
+function redactFlowEnvEntry(objText, record2) {
+  const keyRe = /([{,]\s*)(["']?)(name|value)\2\s*:[ \t]*/g;
+  const found = {};
+  let m;
+  while ((m = keyRe.exec(objText)) !== null) {
+    const key = m[3];
+    if (found[key]) return objText;
+    found[key] = readScalar(objText, m.index + m[0].length, ",}");
+    keyRe.lastIndex = Math.max(keyRe.lastIndex, found[key].end);
+  }
+  const { name, value } = found;
+  if (!name || !value || !isSensitivePropertyKey(name.value) || isRedactedOrEmpty(value.value) || isPlainNull(value)) {
+    return objText;
+  }
+  record2(value.value);
+  return `${objText.slice(0, value.start)}${value.quote}[REDACTED_SECRET]${value.quote}${objText.slice(value.end)}`;
+}
+function redactSecretEnvEntries(text, record2) {
+  const afterBlock = redactYamlBlockEnvEntries(text, record2);
+  return afterBlock.replace(/\{[^{}]*\}/g, (objText) => redactFlowEnvEntry(objText, record2));
+}
 var DEFAULT_ALLOW_EMAIL_PATHS = [
   "dco_signoff",
   "dco_signoff.signed_off_by",
@@ -2781,6 +2936,7 @@ function scrubTextPii(text, options = {}) {
       return `${prefix}[REDACTED_SECRET]`;
     }
   );
+  current = redactSecretEnvEntries(current, (secretVal) => recordMatch("secret", secretVal));
   current = current.replace(/\/google\/src\/cloud\/[A-Za-z0-9._-]+\//g, (match) => {
     recordMatch("home_path", match);
     return "$WORKSPACE/";
@@ -2921,6 +3077,7 @@ function scrubObjectPii(obj, options = {}) {
         return "[Circular]";
       }
       seen.add(value);
+      const isSecretEnvEntry = typeof value.name === "string" && typeof value.value === "string" && isSensitivePropertyKey(value.name);
       const out = {};
       for (const [k, v] of Object.entries(value)) {
         if (k === "pii_scrub_summary") {
@@ -2928,6 +3085,11 @@ function scrubObjectPii(obj, options = {}) {
           continue;
         }
         const nextPath = currentPath ? `${currentPath}.${k}` : k;
+        if (k === "value" && isSecretEnvEntry && v.trim() !== "" && v !== "[REDACTED_SECRET]" && v !== "[REDACTED_PRIVATE_KEY]") {
+          addFinding("secret", nextPath, 1, makePreview(v));
+          out[k] = "[REDACTED_SECRET]";
+          continue;
+        }
         out[k] = traverse(v, nextPath, k);
       }
       return out;
