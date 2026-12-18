@@ -22,3 +22,6 @@ MAPE = "MAPE"
 
 # Add repo-specific false positives here:
 # word = "word"
+# Intentional regex stems in src/utils/leaderboardFacets.js (matching retrieve/retrieval and summary/summarize)
+retriev = "retriev"
+summar = "summar"
