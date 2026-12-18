@@ -843,9 +843,11 @@ export function parseReportV02(yamlText, filename) {
         ttftMean: lat.time_to_first_token?.mean ?? null,
         ttftP50: lat.time_to_first_token?.p50 ?? null,
         ttftP99: lat.time_to_first_token?.p99 ?? null,
-        tpotMean: lat.time_per_output_token?.mean ?? null,
-        tpotP50: lat.time_per_output_token?.p50 ?? null,
-        tpotP99: lat.time_per_output_token?.p99 ?? null,
+        // GuideLLM reports inter-token latency but not TPOT. Use ITL as the
+        // closest reported per-token metric; a measured TPOT always wins.
+        tpotMean: lat.time_per_output_token?.mean ?? lat.inter_token_latency?.mean ?? null,
+        tpotP50: lat.time_per_output_token?.p50 ?? lat.inter_token_latency?.p50 ?? null,
+        tpotP99: lat.time_per_output_token?.p99 ?? lat.inter_token_latency?.p99 ?? null,
         ntpotMean: lat.normalized_time_per_output_token?.mean ?? null,
         ntpotP50: lat.normalized_time_per_output_token?.p50 ?? null,
         ntpotP99: lat.normalized_time_per_output_token?.p99 ?? null,
