@@ -1,0 +1,3570 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Prism Results Store API (v0)",
+    "version": "0.1.0",
+    "description": "Current internal v0 HTTP contract for the Prism Results Store, generated from the Zod schemas in `server/results/api.ts`.\n\nStatus: `0.x` (internal/legacy contract). `POST /api/results` accepts Prism's `PrismResultPayload` envelope rather than raw Benchmark Report v0.2 files, and this contract may be replaced by a future `/v1` API.\n\nNotes:\n- **Upstream stage reports:** `entries[].raw_report` follows [Benchmark Report v0.2](https://github.com/llm-d/llm-d-benchmark/blob/main/llmdbenchmark/analysis/benchmark_report/README.md) (treated as partial on ingestion). Additional imperative validation rules (such as stage-level model/hardware consistency and positive metric checks) run in `validatePrismUploadStructure`.\n- **Authentication:** Pass either `Authorization: Bearer prism_cli_v1...` (minted via GitHub OAuth Device Flow at `POST /api/auth/cli/exchange`) or `X-Prism-Github-Token` (Web UI and deprecated legacy CLI). When `RESULTS_STORE_PLAYGROUND_MODE` is enabled, authentication is bypassed and callers receive admin permissions.\n- **Storage backends:** Supported on both Google Cloud Storage (default) and S3-compatible stores (`RESULTS_STORE_BACKEND=s3`).",
+    "license": {
+      "name": "Apache-2.0",
+      "url": "https://www.apache.org/licenses/LICENSE-2.0"
+    }
+  },
+  "servers": [
+    {
+      "url": "https://prism.llm-d.ai",
+      "description": "Public Prism instance"
+    },
+    {
+      "url": "http://localhost:3000",
+      "description": "Local development server"
+    }
+  ],
+  "tags": [
+    {
+      "name": "Results",
+      "description": "Benchmark run CRUD, lifecycle transitions, and BR v0.2 export."
+    },
+    {
+      "name": "Discovery",
+      "description": "Hosted OpenAPI specification, llms.txt, and zero-clone agent skill/CLI artifacts."
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "prismCliBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "prism_cli_v1",
+        "description": "Short-lived, origin-bound HMAC-SHA256 Prism CLI token obtained from POST /api/auth/cli/exchange."
+      },
+      "githubToken": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Prism-Github-Token",
+        "description": "GitHub OAuth user token used by the Web UI and deprecated legacy CLI scripts."
+      }
+    },
+    "schemas": {
+      "PrismSubmissionState": {
+        "type": "string",
+        "enum": [
+          "staged",
+          "submitted_pending_processing",
+          "unlisted",
+          "submitted_pending_review",
+          "changes_requested",
+          "public",
+          "promoted",
+          "rejected"
+        ],
+        "description": "Lifecycle state of a benchmark submission."
+      },
+      "ResultsSubmitTargetState": {
+        "type": "string",
+        "enum": [
+          "unlisted",
+          "submitted_pending_review",
+          "public",
+          "promoted"
+        ],
+        "description": "Desired visibility state after submission validation. `public` and `promoted` require admin role or Playground Mode."
+      },
+      "ReviewDecisionState": {
+        "type": "string",
+        "enum": [
+          "public",
+          "promoted",
+          "rejected",
+          "changes_requested"
+        ],
+        "description": "Allowed review decision status."
+      },
+      "PrismStageEntry": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+            "description": "Unique UUIDv4 for the stage. Regenerated server-side on submit."
+          },
+          "run_description": {
+            "description": "Human-friendly run label matching the parent run.",
+            "type": "string"
+          },
+          "filename": {
+            "type": "string",
+            "description": "Original filename of the benchmark stage report."
+          },
+          "prism_stage_index": {
+            "description": "Sequential zero-based stage index within the run bundle.",
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "raw_report": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {},
+            "description": "Parsed Benchmark Report v0.2 object (treated as partial; see upstream BR v0.2 schema)."
+          }
+        },
+        "required": [
+          "run_id",
+          "filename",
+          "raw_report"
+        ],
+        "additionalProperties": false,
+        "description": "Individual benchmark stage entry nested inside a run bundle."
+      },
+      "ForkDetail": {
+        "type": "object",
+        "properties": {
+          "original_run_id": {
+            "type": "string",
+            "description": "UUID of the source benchmark run that was forked."
+          },
+          "original_run_label": {
+            "type": "string",
+            "description": "Label or description of the source benchmark run."
+          },
+          "original_author": {
+            "description": "Original author or submitter of the source benchmark.",
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "username": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "email": {
+                        "type": "string"
+                      },
+                      "playground": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "username"
+                    ],
+                    "additionalProperties": {}
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source_bucket": {
+            "type": "string",
+            "description": "Source storage bucket or prefix of the original benchmark."
+          },
+          "forked_at": {
+            "type": "string",
+            "description": "ISO 8601 timestamp when the fork was created."
+          }
+        },
+        "required": [
+          "original_run_id",
+          "original_run_label",
+          "source_bucket",
+          "forked_at"
+        ],
+        "additionalProperties": {},
+        "description": "Provenance details for a forked benchmark run."
+      },
+      "AgentProvenance": {
+        "type": "object",
+        "properties": {
+          "agent_name": {
+            "description": "Identifier of the agent or CLI tool that packaged the submission.",
+            "type": "string"
+          },
+          "tool_version": {
+            "description": "CLI or skill version used to submit.",
+            "type": "string"
+          },
+          "harness": {
+            "description": "Benchmark harness name if reported.",
+            "type": "string"
+          },
+          "harness_version": {
+            "description": "Benchmark harness version if reported.",
+            "type": "string"
+          },
+          "commit_sha": {
+            "description": "Git commit SHA of the benchmark harness or workload repository.",
+            "type": "string"
+          },
+          "job_url": {
+            "description": "CI or cluster job URL or capsule identifier.",
+            "type": "string"
+          }
+        },
+        "additionalProperties": {},
+        "description": "Provenance metadata describing the agent or CLI that packaged and submitted a run."
+      },
+      "DcoSignoff": {
+        "type": "object",
+        "properties": {
+          "signed_off_by": {
+            "type": "string",
+            "minLength": 3,
+            "description": "Full \"Name <email@domain>\" DCO 1.1 sign-off line."
+          },
+          "signed_at": {
+            "type": "string",
+            "description": "ISO 8601 timestamp when sign-off was asserted."
+          },
+          "source": {
+            "description": "How the sign-off was provided.",
+            "type": "string",
+            "enum": [
+              "cli-flag",
+              "experiment-manifest",
+              "web-wizard"
+            ]
+          }
+        },
+        "required": [
+          "signed_off_by",
+          "signed_at"
+        ],
+        "additionalProperties": false,
+        "description": "Developer Certificate of Origin (DCO 1.1) sign-off record."
+      },
+      "PiiScrubSummary": {
+        "type": "object",
+        "properties": {
+          "scrubbed": {
+            "type": "boolean",
+            "description": "Whether automated PII scrubbing ran on the bundle before upload."
+          },
+          "scrubbed_at": {
+            "type": "string",
+            "description": "ISO 8601 timestamp when PII scrubbing ran."
+          },
+          "total_redactions": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Total redactions applied across stages, manifests, and metadata."
+          },
+          "categories": {
+            "description": "Redaction counts keyed by category.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "number"
+            }
+          }
+        },
+        "required": [
+          "scrubbed",
+          "scrubbed_at",
+          "total_redactions"
+        ],
+        "additionalProperties": false,
+        "description": "Summary of pre-upload PII and sensitive data scrubbing."
+      },
+      "PrismResultPayload": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+            "description": "Unique UUIDv4 for the run. Regenerated server-side on submit."
+          },
+          "runLabel": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Human-readable label for the run."
+          },
+          "model_name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Canonical name of the evaluated model. Must not be \"Unknown\"."
+          },
+          "hardware": {
+            "type": "object",
+            "properties": {
+              "hardware_name": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Normalized accelerator name (for example \"H100\" or \"TPU v6e\"). Must not be \"Unknown\" or \"Unknown Hardware\"."
+              },
+              "accelerator_count": {
+                "description": "Total count of accelerator chips used (must be at least 1).",
+                "type": "number",
+                "minimum": 1
+              }
+            },
+            "required": [
+              "hardware_name",
+              "accelerator_count"
+            ],
+            "additionalProperties": false,
+            "description": "Accelerator hardware metadata for the run."
+          },
+          "format": {
+            "type": "string",
+            "const": "brv02",
+            "description": "Upload schema format identifier. Must be \"brv02\"."
+          },
+          "forked_from": {
+            "description": "Single ForkDetail or array of ForkDetails for forked or coalesced runs.",
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ForkDetail"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/ForkDetail"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "forked": {
+            "description": "Whether this run was forked from an existing run.",
+            "type": "boolean"
+          },
+          "github_author": {
+            "description": "Author metadata populated server-side from the authenticated caller.",
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "username": {
+                    "type": "string",
+                    "description": "GitHub username of the contributor."
+                  },
+                  "playground": {
+                    "description": "Whether the submission was created in Playground Mode.",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "username"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "submitted_at": {
+            "description": "ISO 8601 submission timestamp set server-side.",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "well_lit_path": {
+            "description": "Well-Lit Path classification (for example \"optimized-baseline\").",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tags": {
+            "description": "Free-form keywords used to group and filter runs.",
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inference_tool": {
+            "description": "Primary inference engine name (for example \"vllm\" or \"sglang\").",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inference_tool_version": {
+            "description": "Version of the primary inference engine.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "benchmark_harness": {
+            "description": "Load generator or benchmark harness name.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "benchmark_harness_version": {
+            "description": "Version of the benchmark harness.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "other_tools": {
+            "description": "Secondary tools mapped to their versions.",
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "manifests": {
+            "description": "Deployment manifest names mapped to URLs or embedded contents.",
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evidence": {
+            "description": "Verification logs or evidence mapped to URLs or embedded contents.",
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run_metadata": {
+            "description": "Raw parsed dictionary harvested from run_metadata.yaml if present.",
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "metadata": {
+            "description": "Custom JSON metadata dictionary.",
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "feedback": {
+            "description": "Reviewer feedback for rejection or change requests.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requested_reviewers": {
+            "description": "GitHub usernames requested to review this submission.",
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "experiment_id": {
+            "description": "Shared campaign or experiment identifier grouping multi-arm runs.",
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "experiment_label": {
+            "description": "Human-readable campaign or experiment label.",
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "baseline_run_id": {
+            "description": "UUID of the baseline run within a multi-arm campaign.",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dco_signoff": {
+            "description": "DCO 1.1 sign-off metadata.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DcoSignoff"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "agent_provenance": {
+            "description": "Provenance metadata when submitted by an agent or CLI.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pii_scrub_summary": {
+            "description": "Summary of pre-upload PII scrubbing.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PiiScrubSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "review": {
+            "description": "Review metadata and lifecycle transition history.",
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "reviewer": {
+                    "type": "string"
+                  },
+                  "reviewedAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                  },
+                  "feedback": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "history": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string"
+                        },
+                        "changedAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                        },
+                        "by": {
+                          "type": "string"
+                        },
+                        "feedback": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "changedAt",
+                        "by"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "entries": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PrismStageEntry"
+            },
+            "description": "Non-empty list of stage-level benchmark entries."
+          }
+        },
+        "required": [
+          "runId",
+          "runLabel",
+          "model_name",
+          "hardware",
+          "format",
+          "entries"
+        ],
+        "additionalProperties": false,
+        "description": "Current internal v0 benchmark run bundle payload validated by validatePrismUploadStructure."
+      },
+      "StorageErrorBody": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "Human-readable error message."
+          },
+          "code": {
+            "description": "Present when server credentials cannot access the backing bucket.",
+            "type": "string",
+            "const": "storage_access_denied"
+          },
+          "bucket": {
+            "description": "Backing bucket name when reporting a storage access error.",
+            "type": "string"
+          },
+          "permission": {
+            "description": "Missing storage permission when reporting a storage access error.",
+            "type": "string"
+          },
+          "details": {
+            "description": "Additional error detail string.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "additionalProperties": false,
+        "description": "Error response body returned on storage failures."
+      },
+      "ApiErrorResponse": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "Human-readable error message."
+          },
+          "details": {
+            "description": "Validation error list or diagnostic details."
+          },
+          "warnings": {
+            "description": "Non-fatal validation warnings when applicable."
+          },
+          "state": {
+            "description": "Submission state when applicable.",
+            "$ref": "#/components/schemas/PrismSubmissionState"
+          },
+          "code": {
+            "description": "Present when server credentials cannot access the backing bucket.",
+            "type": "string",
+            "const": "storage_access_denied"
+          },
+          "bucket": {
+            "description": "Backing bucket name when reporting a storage access error.",
+            "type": "string"
+          },
+          "permission": {
+            "description": "Missing storage permission when reporting a storage access error.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "additionalProperties": false,
+        "description": "Standard JSON error response from Results Store endpoints."
+      },
+      "ResultsListItem": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+            "description": "Unique UUIDv4 for the run. Regenerated server-side on submit."
+          },
+          "runLabel": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Human-readable label for the run."
+          },
+          "model_name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Canonical name of the evaluated model. Must not be \"Unknown\"."
+          },
+          "hardware": {
+            "type": "object",
+            "properties": {
+              "hardware_name": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Normalized accelerator name (for example \"H100\" or \"TPU v6e\"). Must not be \"Unknown\" or \"Unknown Hardware\"."
+              },
+              "accelerator_count": {
+                "description": "Total count of accelerator chips used (must be at least 1).",
+                "type": "number",
+                "minimum": 1
+              }
+            },
+            "required": [
+              "hardware_name",
+              "accelerator_count"
+            ],
+            "additionalProperties": false,
+            "description": "Accelerator hardware metadata for the run."
+          },
+          "format": {
+            "type": "string",
+            "const": "brv02",
+            "description": "Upload schema format identifier. Must be \"brv02\"."
+          },
+          "forked": {
+            "description": "Whether this run was forked from an existing run.",
+            "type": "boolean"
+          },
+          "github_author": {
+            "description": "Author metadata populated server-side from the authenticated caller.",
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "username": {
+                    "type": "string",
+                    "description": "GitHub username of the contributor."
+                  },
+                  "playground": {
+                    "description": "Whether the submission was created in Playground Mode.",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "username"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "submitted_at": {
+            "description": "ISO 8601 submission timestamp set server-side.",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "well_lit_path": {
+            "description": "Well-Lit Path classification (for example \"optimized-baseline\").",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tags": {
+            "description": "Free-form keywords used to group and filter runs.",
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inference_tool": {
+            "description": "Primary inference engine name (for example \"vllm\" or \"sglang\").",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inference_tool_version": {
+            "description": "Version of the primary inference engine.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "benchmark_harness": {
+            "description": "Load generator or benchmark harness name.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "benchmark_harness_version": {
+            "description": "Version of the benchmark harness.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "other_tools": {
+            "description": "Secondary tools mapped to their versions.",
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "manifests": {
+            "description": "Deployment manifest names mapped to URLs or embedded contents.",
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evidence": {
+            "description": "Verification logs or evidence mapped to URLs or embedded contents.",
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run_metadata": {
+            "description": "Raw parsed dictionary harvested from run_metadata.yaml if present.",
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "metadata": {
+            "description": "Custom JSON metadata dictionary.",
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "feedback": {
+            "description": "Reviewer feedback for rejection or change requests.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requested_reviewers": {
+            "description": "GitHub usernames requested to review this submission.",
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "experiment_id": {
+            "description": "Shared campaign or experiment identifier grouping multi-arm runs.",
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "experiment_label": {
+            "description": "Human-readable campaign or experiment label.",
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "baseline_run_id": {
+            "description": "UUID of the baseline run within a multi-arm campaign.",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dco_signoff": {
+            "description": "DCO 1.1 sign-off metadata.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DcoSignoff"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "agent_provenance": {
+            "description": "Provenance metadata when submitted by an agent or CLI.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pii_scrub_summary": {
+            "description": "Summary of pre-upload PII scrubbing.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PiiScrubSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "review": {
+            "description": "Review metadata and lifecycle transition history.",
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "reviewer": {
+                    "type": "string"
+                  },
+                  "reviewedAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                  },
+                  "feedback": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "history": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string"
+                        },
+                        "changedAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                        },
+                        "by": {
+                          "type": "string"
+                        },
+                        "feedback": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "changedAt",
+                        "by"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "description": "Current submission state loaded from object metadata.",
+            "$ref": "#/components/schemas/PrismSubmissionState"
+          },
+          "forked_from": {
+            "description": "Fork provenance details or boolean indicator.",
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ForkDetail"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/ForkDetail"
+                    }
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revision": {
+            "description": "S3 store only: opaque revision tag that changes on every write to the run.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "runId",
+          "runLabel",
+          "model_name",
+          "hardware",
+          "format",
+          "state"
+        ],
+        "additionalProperties": false,
+        "description": "Summary representation of a run returned in GET /api/results listings (omits entries)."
+      },
+      "ResultsListResponse": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ResultsListItem"
+            },
+            "description": "Matching benchmark run summaries for the current page."
+          },
+          "nextPageToken": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cursor token for the next page, or null when no further results exist."
+          }
+        },
+        "required": [
+          "items",
+          "nextPageToken"
+        ],
+        "additionalProperties": false,
+        "description": "Paginated list of benchmark run summaries."
+      },
+      "ResultsSubmitRequest": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+            "description": "Unique UUIDv4 for the run. Regenerated server-side on submit."
+          },
+          "runLabel": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Human-readable label for the run."
+          },
+          "model_name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Canonical name of the evaluated model. Must not be \"Unknown\"."
+          },
+          "hardware": {
+            "type": "object",
+            "properties": {
+              "hardware_name": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Normalized accelerator name (for example \"H100\" or \"TPU v6e\"). Must not be \"Unknown\" or \"Unknown Hardware\"."
+              },
+              "accelerator_count": {
+                "description": "Total count of accelerator chips used (must be at least 1).",
+                "type": "number",
+                "minimum": 1
+              }
+            },
+            "required": [
+              "hardware_name",
+              "accelerator_count"
+            ],
+            "additionalProperties": false,
+            "description": "Accelerator hardware metadata for the run."
+          },
+          "format": {
+            "type": "string",
+            "const": "brv02",
+            "description": "Upload schema format identifier. Must be \"brv02\"."
+          },
+          "forked_from": {
+            "description": "Single ForkDetail or array of ForkDetails for forked or coalesced runs.",
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ForkDetail"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/ForkDetail"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "forked": {
+            "description": "Whether this run was forked from an existing run.",
+            "type": "boolean"
+          },
+          "github_author": {
+            "description": "Author metadata populated server-side from the authenticated caller.",
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "username": {
+                    "type": "string",
+                    "description": "GitHub username of the contributor."
+                  },
+                  "playground": {
+                    "description": "Whether the submission was created in Playground Mode.",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "username"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "submitted_at": {
+            "description": "ISO 8601 submission timestamp set server-side.",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "well_lit_path": {
+            "description": "Well-Lit Path classification (for example \"optimized-baseline\").",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tags": {
+            "description": "Free-form keywords used to group and filter runs.",
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inference_tool": {
+            "description": "Primary inference engine name (for example \"vllm\" or \"sglang\").",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inference_tool_version": {
+            "description": "Version of the primary inference engine.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "benchmark_harness": {
+            "description": "Load generator or benchmark harness name.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "benchmark_harness_version": {
+            "description": "Version of the benchmark harness.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "other_tools": {
+            "description": "Secondary tools mapped to their versions.",
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "manifests": {
+            "description": "Deployment manifest names mapped to URLs or embedded contents.",
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evidence": {
+            "description": "Verification logs or evidence mapped to URLs or embedded contents.",
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run_metadata": {
+            "description": "Raw parsed dictionary harvested from run_metadata.yaml if present.",
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "metadata": {
+            "description": "Custom JSON metadata dictionary.",
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "feedback": {
+            "description": "Reviewer feedback for rejection or change requests.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requested_reviewers": {
+            "description": "GitHub usernames requested to review this submission.",
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "experiment_id": {
+            "description": "Shared campaign or experiment identifier grouping multi-arm runs.",
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "experiment_label": {
+            "description": "Human-readable campaign or experiment label.",
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "baseline_run_id": {
+            "description": "UUID of the baseline run within a multi-arm campaign.",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dco_signoff": {
+            "description": "DCO 1.1 sign-off metadata.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DcoSignoff"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "agent_provenance": {
+            "description": "Provenance metadata when submitted by an agent or CLI.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pii_scrub_summary": {
+            "description": "Summary of pre-upload PII scrubbing.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PiiScrubSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "review": {
+            "description": "Review metadata and lifecycle transition history.",
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "reviewer": {
+                    "type": "string"
+                  },
+                  "reviewedAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                  },
+                  "feedback": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "history": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string"
+                        },
+                        "changedAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                        },
+                        "by": {
+                          "type": "string"
+                        },
+                        "feedback": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "changedAt",
+                        "by"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "entries": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PrismStageEntry"
+            },
+            "description": "Non-empty list of stage-level benchmark entries."
+          },
+          "targetState": {
+            "description": "Optional alternative to the targetState query parameter; stripped before storage.",
+            "$ref": "#/components/schemas/ResultsSubmitTargetState"
+          }
+        },
+        "required": [
+          "runId",
+          "runLabel",
+          "model_name",
+          "hardware",
+          "format",
+          "entries"
+        ],
+        "additionalProperties": false,
+        "description": "Request body for POST /api/results. Client-supplied runId and entries[].run_id are regenerated server-side."
+      },
+      "ResultsSubmitResponse": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "description": "Whether the submission succeeded."
+          },
+          "runId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+            "description": "Server-generated UUIDv4 assigned to the stored run."
+          },
+          "oldRunId": {
+            "description": "Client-supplied runId sent in the request payload, if any.",
+            "type": "string"
+          },
+          "state": {
+            "description": "Final submission state after synchronous validation.",
+            "$ref": "#/components/schemas/PrismSubmissionState"
+          },
+          "message": {
+            "type": "string",
+            "description": "Human-readable confirmation message."
+          }
+        },
+        "required": [
+          "success",
+          "runId",
+          "state",
+          "message"
+        ],
+        "additionalProperties": false,
+        "description": "Confirmation response returned when a run is submitted."
+      },
+      "ResultsGetResponse": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+            "description": "Unique UUIDv4 for the run. Regenerated server-side on submit."
+          },
+          "runLabel": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Human-readable label for the run."
+          },
+          "model_name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Canonical name of the evaluated model. Must not be \"Unknown\"."
+          },
+          "hardware": {
+            "type": "object",
+            "properties": {
+              "hardware_name": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Normalized accelerator name (for example \"H100\" or \"TPU v6e\"). Must not be \"Unknown\" or \"Unknown Hardware\"."
+              },
+              "accelerator_count": {
+                "description": "Total count of accelerator chips used (must be at least 1).",
+                "type": "number",
+                "minimum": 1
+              }
+            },
+            "required": [
+              "hardware_name",
+              "accelerator_count"
+            ],
+            "additionalProperties": false,
+            "description": "Accelerator hardware metadata for the run."
+          },
+          "format": {
+            "type": "string",
+            "const": "brv02",
+            "description": "Upload schema format identifier. Must be \"brv02\"."
+          },
+          "forked_from": {
+            "description": "Single ForkDetail or array of ForkDetails for forked or coalesced runs.",
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ForkDetail"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/ForkDetail"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "forked": {
+            "description": "Whether this run was forked from an existing run.",
+            "type": "boolean"
+          },
+          "github_author": {
+            "description": "Author metadata populated server-side from the authenticated caller.",
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "username": {
+                    "type": "string",
+                    "description": "GitHub username of the contributor."
+                  },
+                  "playground": {
+                    "description": "Whether the submission was created in Playground Mode.",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "username"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "submitted_at": {
+            "description": "ISO 8601 submission timestamp set server-side.",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "well_lit_path": {
+            "description": "Well-Lit Path classification (for example \"optimized-baseline\").",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tags": {
+            "description": "Free-form keywords used to group and filter runs.",
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inference_tool": {
+            "description": "Primary inference engine name (for example \"vllm\" or \"sglang\").",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inference_tool_version": {
+            "description": "Version of the primary inference engine.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "benchmark_harness": {
+            "description": "Load generator or benchmark harness name.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "benchmark_harness_version": {
+            "description": "Version of the benchmark harness.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "other_tools": {
+            "description": "Secondary tools mapped to their versions.",
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "manifests": {
+            "description": "Deployment manifest names mapped to URLs or embedded contents.",
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evidence": {
+            "description": "Verification logs or evidence mapped to URLs or embedded contents.",
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run_metadata": {
+            "description": "Raw parsed dictionary harvested from run_metadata.yaml if present.",
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "metadata": {
+            "description": "Custom JSON metadata dictionary.",
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "feedback": {
+            "description": "Reviewer feedback for rejection or change requests.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requested_reviewers": {
+            "description": "GitHub usernames requested to review this submission.",
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "experiment_id": {
+            "description": "Shared campaign or experiment identifier grouping multi-arm runs.",
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "experiment_label": {
+            "description": "Human-readable campaign or experiment label.",
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "baseline_run_id": {
+            "description": "UUID of the baseline run within a multi-arm campaign.",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dco_signoff": {
+            "description": "DCO 1.1 sign-off metadata.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DcoSignoff"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "agent_provenance": {
+            "description": "Provenance metadata when submitted by an agent or CLI.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pii_scrub_summary": {
+            "description": "Summary of pre-upload PII scrubbing.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PiiScrubSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "review": {
+            "description": "Review metadata and lifecycle transition history.",
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "reviewer": {
+                    "type": "string"
+                  },
+                  "reviewedAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                  },
+                  "feedback": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "history": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string"
+                        },
+                        "changedAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                        },
+                        "by": {
+                          "type": "string"
+                        },
+                        "feedback": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "changedAt",
+                        "by"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "entries": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PrismStageEntry"
+            },
+            "description": "Non-empty list of stage-level benchmark entries."
+          },
+          "submission_state": {
+            "description": "Current submission state injected from object storage metadata.",
+            "$ref": "#/components/schemas/PrismSubmissionState"
+          }
+        },
+        "required": [
+          "runId",
+          "runLabel",
+          "model_name",
+          "hardware",
+          "format",
+          "entries"
+        ],
+        "additionalProperties": false,
+        "description": "Full benchmark run bundle returned by GET /api/results/{runId}."
+      },
+      "PromoteResultsRequest": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "description": "Optional target state. Defaults to submitted_pending_review from unlisted or submitted_pending_processing, or submitted_pending_processing from rejected or changes_requested.",
+            "$ref": "#/components/schemas/PrismSubmissionState"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Optional request body for owner-initiated promotion."
+      },
+      "PromoteResultsResponse": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "description": "Whether the promotion succeeded."
+          },
+          "state": {
+            "description": "Resulting submission state.",
+            "$ref": "#/components/schemas/PrismSubmissionState"
+          },
+          "message": {
+            "description": "Human-readable status message.",
+            "type": "string"
+          },
+          "updatedData": {
+            "description": "Updated run payload with appended review history."
+          }
+        },
+        "required": [
+          "success"
+        ],
+        "additionalProperties": false,
+        "description": "Response returned by POST /api/results/{runId}/promote."
+      },
+      "ReviewResultsRequest": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/ReviewDecisionState"
+          },
+          "feedback": {
+            "description": "Optional reviewer feedback recorded on the run.",
+            "type": "string"
+          },
+          "reviewer": {
+            "description": "Optional reviewer display name override; defaults to the authenticated admin username.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "additionalProperties": false,
+        "description": "Admin review decision request body."
+      },
+      "ReviewResultsResponse": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "description": "Whether the review update succeeded."
+          },
+          "state": {
+            "description": "Resulting submission state.",
+            "$ref": "#/components/schemas/PrismSubmissionState"
+          },
+          "message": {
+            "description": "Human-readable status message.",
+            "type": "string"
+          },
+          "updatedData": {
+            "description": "Updated run payload including review metadata and history."
+          }
+        },
+        "required": [
+          "success"
+        ],
+        "additionalProperties": false,
+        "description": "Response returned by POST /api/results/{runId}/review."
+      },
+      "DeleteResultsResponse": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "description": "Whether the withdrawal or deletion succeeded."
+          },
+          "message": {
+            "type": "string",
+            "description": "Human-readable status message."
+          }
+        },
+        "required": [
+          "success",
+          "message"
+        ],
+        "additionalProperties": false,
+        "description": "Response returned by DELETE /api/results/{runId}."
+      },
+      "AgentToolingManifest": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "const": "prism-results"
+          },
+          "version": {
+            "type": "string"
+          },
+          "baseUrl": {
+            "type": "string",
+            "format": "uri"
+          },
+          "openapi": {
+            "type": "string",
+            "format": "uri",
+            "description": "URL of the generated v0 OpenAPI 3.1.0 specification."
+          },
+          "endpoints": {
+            "type": "object",
+            "properties": {
+              "skillMd": {
+                "type": "string",
+                "format": "uri"
+              },
+              "cliBundle": {
+                "type": "string",
+                "format": "uri"
+              },
+              "exampleManifest": {
+                "type": "string",
+                "format": "uri"
+              },
+              "installScript": {
+                "type": "string",
+                "format": "uri"
+              }
+            },
+            "required": [
+              "skillMd",
+              "cliBundle",
+              "exampleManifest",
+              "installScript"
+            ],
+            "additionalProperties": false
+          },
+          "auth": {
+            "type": "object",
+            "properties": {
+              "method": {
+                "type": "string",
+                "const": "github-device-flow"
+              },
+              "deviceFlowEnabled": {
+                "type": "boolean"
+              },
+              "githubClientId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "configEndpoint": {
+                "type": "string",
+                "format": "uri"
+              },
+              "exchangeEndpoint": {
+                "type": "string",
+                "format": "uri"
+              },
+              "meEndpoint": {
+                "type": "string",
+                "format": "uri"
+              },
+              "revokeEndpoint": {
+                "type": "string",
+                "format": "uri"
+              }
+            },
+            "required": [
+              "method",
+              "deviceFlowEnabled",
+              "githubClientId",
+              "configEndpoint",
+              "exchangeEndpoint",
+              "meEndpoint",
+              "revokeEndpoint"
+            ],
+            "additionalProperties": false
+          },
+          "sha256": {
+            "type": "object",
+            "properties": {
+              "prismMjs": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "prismMjs"
+            ],
+            "additionalProperties": false
+          },
+          "quickStart": {
+            "type": "object",
+            "properties": {
+              "agentPrompt": {
+                "type": "string"
+              },
+              "zeroCloneCli": {
+                "type": "string"
+              },
+              "installSkill": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "agentPrompt",
+              "zeroCloneCli",
+              "installSkill"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "name",
+          "version",
+          "baseUrl",
+          "openapi",
+          "endpoints",
+          "auth",
+          "sha256",
+          "quickStart"
+        ],
+        "additionalProperties": false,
+        "description": "Machine-readable discovery manifest for the hosted Prism agent skill, CLI bundle, and OpenAPI spec."
+      }
+    }
+  },
+  "paths": {
+    "/api/results": {
+      "get": {
+        "operationId": "listResults",
+        "tags": [
+          "Results"
+        ],
+        "summary": "List benchmark runs",
+        "description": "Returns paginated run summaries (without stage `entries`). Admins and Playground Mode callers see all states. Standard users and guests see `public` and `promoted` runs plus their own runs in any state.",
+        "security": [
+          {},
+          {
+            "prismCliBearer": []
+          },
+          {
+            "githubToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Maximum number of runs to return (integer, default 10, max 100).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "description": "Opaque pagination token returned as nextPageToken by a previous list call.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "Filter runs by submission state.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "staged",
+                "submitted_pending_processing",
+                "unlisted",
+                "submitted_pending_review",
+                "changes_requested",
+                "public",
+                "promoted",
+                "rejected"
+              ]
+            }
+          },
+          {
+            "name": "own",
+            "in": "query",
+            "required": false,
+            "description": "Set to \"true\" to return only the authenticated caller's submissions.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "experimentId",
+            "in": "query",
+            "required": false,
+            "description": "Filter runs by multi-arm campaign or experiment ID.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated run summaries.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultsListResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Server credentials lack list permission on the backing bucket.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to list results.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "S3 results store is selected but not configured.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "submitResult",
+        "tags": [
+          "Results"
+        ],
+        "summary": "Submit a benchmark run bundle",
+        "description": "Stages, normalizes units, validates synchronously via `validatePrismUploadStructure`, and stores a benchmark run bundle. Requires an allowlisted `user` or `admin` (or Playground Mode). Server-side UUIDv4 values replace client-supplied `runId` and `entries[].run_id`. Setting `targetState` to `public` or `promoted` requires `admin` (or Playground Mode).",
+        "security": [
+          {
+            "prismCliBearer": []
+          },
+          {
+            "githubToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "targetState",
+            "in": "query",
+            "required": false,
+            "description": "Desired visibility state after validation. Defaults to submitted_pending_review.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "unlisted",
+                "submitted_pending_review",
+                "public",
+                "promoted"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResultsSubmitRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Benchmark run validated and stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultsSubmitResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing payload or validation failed; staged upload dropped.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired authentication token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller is not allowlisted, attempted direct publish without admin role, or server lacks bucket write permission.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Failed to store or process result in the storage backend.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "S3 results store is selected but not configured.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/results/{runId}": {
+      "get": {
+        "operationId": "getResult",
+        "tags": [
+          "Results"
+        ],
+        "summary": "Get a benchmark run bundle",
+        "description": "Returns the full run bundle including stage `entries` and `submission_state` injected from storage metadata. Anyone with the UUID can read `public`, `promoted`, and `unlisted` runs; other states require the owning submitter, an admin, or Playground Mode.",
+        "security": [
+          {},
+          {
+            "prismCliBearer": []
+          },
+          {
+            "githubToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "description": "UUID (v1 to v5) of the benchmark run.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Full benchmark run bundle.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultsGetResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid runId format.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller lacks permission to view this run, or server lacks bucket read permission.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Result not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to retrieve result details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "S3 results store is selected but not configured.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteResult",
+        "tags": [
+          "Results"
+        ],
+        "summary": "Withdraw or permanently delete a benchmark run",
+        "description": "Double-delete flow for the owning submitter or an admin (or Playground Mode). Permanently deletes runs already in `unlisted` or `rejected` state; withdraws or unlists all other states back to `unlisted`.",
+        "security": [
+          {
+            "prismCliBearer": []
+          },
+          {
+            "githubToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "description": "UUID (v1 to v5) of the benchmark run.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Run withdrawn to unlisted or permanently deleted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteResultsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid runId format.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired authentication token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller is neither owner nor admin, or server lacks bucket access.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Result not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to process deletion.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "S3 results store is selected but not configured.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/results/{runId}/promote": {
+      "post": {
+        "operationId": "promoteResult",
+        "tags": [
+          "Results"
+        ],
+        "summary": "Promote or resubmit a benchmark run (owner only)",
+        "description": "Moves a run upward in its lifecycle: `unlisted` or `submitted_pending_processing` to `submitted_pending_review`, or `rejected`/`changes_requested` to `submitted_pending_processing` (re-running synchronous validation) or `submitted_pending_review`. Restricted to the owning submitter (even admins cannot promote another user's run) unless Playground Mode is enabled.",
+        "security": [
+          {
+            "prismCliBearer": []
+          },
+          {
+            "githubToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "description": "UUID (v1 to v5) of the benchmark run.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromoteResultsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Run promoted or resubmitted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromoteResultsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid runId, disallowed state transition, or resubmission validation failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired authentication token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller is not the owning submitter.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Result not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to promote submission.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "S3 results store is selected but not configured.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/results/{runId}/review": {
+      "post": {
+        "operationId": "reviewResult",
+        "tags": [
+          "Results"
+        ],
+        "summary": "Record an admin review decision",
+        "description": "Transitions a run to `public`, `promoted`, `rejected`, or `changes_requested` and appends to `review.history`. Restricted to admins (or Playground Mode).",
+        "security": [
+          {
+            "prismCliBearer": []
+          },
+          {
+            "githubToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "description": "UUID (v1 to v5) of the benchmark run.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewResultsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Review status updated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewResultsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid runId, missing status, or unsupported review status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired authentication token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller is not an admin, or server lacks bucket write permission.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Result not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to update review status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "S3 results store is selected but not configured.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/results/{runId}/export": {
+      "get": {
+        "operationId": "exportResult",
+        "tags": [
+          "Results"
+        ],
+        "summary": "Export a run as BR v0.2 YAML or ZIP",
+        "description": "Downloads the run's stage reports with run metadata synced back as a ZIP archive, or as a single YAML file when `format=yaml` and the run has exactly one stage. Same visibility rules as `GET /api/results/{runId}`.",
+        "security": [
+          {},
+          {
+            "prismCliBearer": []
+          },
+          {
+            "githubToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "description": "UUID (v1 to v5) of the benchmark run.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "description": "Pass \"yaml\" to download a single BR v0.2 YAML file when the run has exactly one stage; otherwise returns a ZIP archive.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "zip",
+                "yaml"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "ZIP archive of BR v0.2 YAML files, or a single YAML file for single-stage runs with `format=yaml`.",
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "application/x-yaml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid runId or run contains no stage entries.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller lacks permission to export this run.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Result not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to export benchmark run.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "S3 results store is selected but not configured.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/results/{runId}/entries/{entryIndex}/download": {
+      "get": {
+        "operationId": "downloadResultEntry",
+        "tags": [
+          "Results"
+        ],
+        "summary": "Download a single stage entry as BR v0.2 YAML",
+        "description": "Downloads one stage report from a run bundle by zero-based index as a standalone BR v0.2 YAML file. Same visibility rules as `GET /api/results/{runId}`.",
+        "security": [
+          {},
+          {
+            "prismCliBearer": []
+          },
+          {
+            "githubToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "description": "UUID (v1 to v5) of the benchmark run.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "entryIndex",
+            "in": "path",
+            "required": true,
+            "description": "Zero-based index into `entries`.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Standalone BR v0.2 YAML stage report.",
+            "content": {
+              "application/x-yaml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid runId or entryIndex.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller lacks permission to export this run.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Result or stage entry index not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to download stage entry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "S3 results store is selected but not configured.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "operationId": "getOpenApiSpec",
+        "tags": [
+          "Discovery"
+        ],
+        "summary": "Get the generated v0 OpenAPI specification",
+        "description": "Serves the generated OpenAPI 3.1.0 document for the Results Store API. Also available at `/api/results/openapi.json`.",
+        "responses": {
+          "200": {
+            "description": "OpenAPI 3.1.0 JSON document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Generated OpenAPI spec file not found on server.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to read OpenAPI spec.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/llms.txt": {
+      "get": {
+        "operationId": "getLlmsTxt",
+        "tags": [
+          "Discovery"
+        ],
+        "summary": "Get the llms.txt discovery index",
+        "responses": {
+          "200": {
+            "description": "Plain-text discovery index.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to serve llms.txt.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/results/agent": {
+      "get": {
+        "operationId": "getAgentToolingManifest",
+        "tags": [
+          "Discovery"
+        ],
+        "summary": "Get agent tooling discovery manifest",
+        "description": "Returns URLs for the hosted skill, standalone CLI bundle, OpenAPI spec, and Device Flow auth configuration. Also served at `/.well-known/agent.json` and `/.well-known/skills/index.json`.",
+        "responses": {
+          "200": {
+            "description": "Discovery manifest.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentToolingManifest"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to build agent tooling manifest.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/results/agent/SKILL.md": {
+      "get": {
+        "operationId": "getAgentSkillMd",
+        "tags": [
+          "Discovery"
+        ],
+        "summary": "Get the hosted prism-results SKILL.md",
+        "description": "Also served at `/api/results/agent/skill.md`, `/SKILL.md`, and `/.well-known/skills/prism-results/SKILL.md`.",
+        "responses": {
+          "200": {
+            "description": "Markdown skill instructions with host-specific bootstrap block.",
+            "content": {
+              "text/markdown": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Agent SKILL.md not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to serve SKILL.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/results/agent/prism.mjs": {
+      "get": {
+        "operationId": "getAgentCliBundle",
+        "tags": [
+          "Discovery"
+        ],
+        "summary": "Download the standalone prism.mjs CLI bundle",
+        "responses": {
+          "200": {
+            "description": "Standalone ESM CLI bundle (Node >= 20). Includes `X-Prism-CLI-SHA256` header.",
+            "headers": {
+              "X-Prism-CLI-SHA256": {
+                "description": "Hex-encoded SHA-256 digest of the returned bundle.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/javascript": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Bundled prism.mjs CLI not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to serve prism.mjs bundle.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/results/agent/experiment.yaml": {
+      "get": {
+        "operationId": "getAgentExampleManifest",
+        "tags": [
+          "Discovery"
+        ],
+        "summary": "Download the example multi-arm experiment.yaml manifest",
+        "responses": {
+          "200": {
+            "description": "Reference experiment.yaml template.",
+            "content": {
+              "text/yaml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Reference experiment.yaml not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to serve reference experiment.yaml.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/results/agent/install.sh": {
+      "get": {
+        "operationId": "getAgentInstallScript",
+        "tags": [
+          "Discovery"
+        ],
+        "summary": "Download the prism-results skill installer script",
+        "responses": {
+          "200": {
+            "description": "Bash installer script with embedded SHA-256 verification.",
+            "content": {
+              "text/x-shellscript": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to generate install.sh script.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

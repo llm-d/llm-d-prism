@@ -22,27 +22,12 @@ import { getResultsStoreBucket } from '../../buckets.js';
 import { isS3ResultsStore } from '../backend.ts';
 import { storageFailure } from '../errors.ts';
 import { processSubmission } from '../processing.ts';
-import { PrismSubmissionState, PrismResultPayload } from '../api.ts';
+import type { PrismSubmissionState, PrismResultPayload, ResultsSubmitResponse } from '../api.ts';
 import { normalizeReportUnits, normalizeReviewers } from '../../../src/utils/benchmarkReportV02Parser.js';
 
-export interface ResultsSubmitResponse {
-    success: boolean;
-    runId: string;
-    oldRunId?: string;
-    state: PrismSubmissionState;
-    message: string;
-}
+export type { ResultsSubmitResponse };
 
-/**
- * POST /api/results
- *
- * Submits a benchmark result bundle to the active results store.
- *
- * - **Headers:** `Authorization: Bearer prism_cli_v1...` or `X-Prism-Github-Token: <access_token>` (required, optional in playground mode)
- * - **Authorization Rules:** Only allowlisted contributors (with role `user` or `admin`) can submit benchmark results (bypassed in playground mode).
- * - **Request Format:** A JSON object representing the benchmark run upload payload matching the `PrismResultPayload` interface (see api.ts).
- * - **Response Format:** A JSON object confirming the submission status. All internal IDs (including top-level `runId` and nested entry `run_id`s) are regenerated on the server to prevent ID collisions. The response includes the new server-generated `runId`, the client-supplied `oldRunId` (if one was sent), the final promoted state (`submitted_pending_review`), and a success message.
- */
+/** POST /api/results. Contract is defined in server/results/openapi.ts (docs/results-api.md). */
 export async function submitResultsHandler(
     req: Request<Record<string, never>, ResultsSubmitResponse | { error: string; details?: unknown; warnings?: unknown; state?: PrismSubmissionState }, PrismResultPayload>,
     res: Response<ResultsSubmitResponse | { error: string; details?: unknown; warnings?: unknown; state?: PrismSubmissionState }>

@@ -144,6 +144,7 @@ export function getAgentToolingManifestHandler(req: Request, res: Response) {
             name: 'prism-results',
             version: '1.0.0',
             baseUrl,
+            openapi: `${baseUrl}/openapi.json`,
             endpoints: {
                 skillMd: `${baseUrl}/api/results/agent/SKILL.md`,
                 cliBundle: `${baseUrl}/api/results/agent/prism.mjs`,
@@ -336,6 +337,10 @@ export function getLlmsTxtHandler(req: Request, res: Response) {
             `- [Standalone CLI Bundle (prism.mjs)](${baseUrl}/api/results/agent/prism.mjs): Zero-dependency Node.js (>= 20) ESM CLI bundle.`,
             `- [One-Line Skill Installer (install.sh)](${baseUrl}/api/results/agent/install.sh): \`curl -fsSL ${baseUrl}/api/results/agent/install.sh | bash\``,
             `- [Example Multi-Arm Manifest (experiment.yaml)](${baseUrl}/api/results/agent/experiment.yaml): Declarative multi-arm parameter sweep manifest template.`,
+            '',
+            '## HTTP API Specification',
+            '',
+            `- [Results Store OpenAPI Spec (v0)](${baseUrl}/openapi.json): Machine-readable OpenAPI 3.1.0 specification (also at \`${baseUrl}/api/results/openapi.json\`) generated from \`server/results/api.ts\` for direct HTTP callers.`,
             ''
         ].join('\n');
 

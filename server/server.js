@@ -72,7 +72,7 @@ const limiter = rateLimit({
     legacyHeaders: false,
 });
 app.use('/api', limiter);
-app.use(['/.well-known', '/SKILL.md', '/llms.txt'], limiter);
+app.use(['/.well-known', '/SKILL.md', '/llms.txt', '/openapi.json'], limiter);
 
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));

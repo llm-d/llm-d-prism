@@ -19073,21 +19073,19 @@ function mutateRawReportMetadata(rawReport, {
 }
 
 // server/results/api.ts
+var AcceleratorCountSchema = external_exports.preprocess(
+  (val) => val === null || val === void 0 || val === "" ? null : Number(val),
+  external_exports.custom((val) => typeof val === "number" && !isNaN(val) && val >= 1, {
+    message: "Missing accelerator chip count."
+  })
+).describe("Total count of accelerator chips used (must be at least 1).");
 var PrismStageEntrySchema = external_exports.object({
-  /** Unique identifier for the stage. Generated as a unique UUIDv4 by Prism. */
-  run_id: external_exports.string().uuid(),
-  /** Human-friendly run description/label matching the parent run. Example: "gemma-4-9b-it" */
-  run_description: external_exports.string().optional(),
-  /** Original filename of the evaluated benchmark stage report. Example: "benchmark_report_v0.2_stage_1.yaml" */
-  filename: external_exports.string(),
-  /** Sequential normalized stage index stored in Prism payload structure. Example: 0 */
-  prism_stage_index: external_exports.number().int().nonnegative().optional(),
-  /**
-   * The parsed content of the stage report. Note that this contains the target parsed/mapped representation used inside the Prism DB context.
-   * Must conform to Benchmark Report v0.2 (treated as partial/optional).
-   */
-  raw_report: external_exports.record(external_exports.string(), external_exports.unknown())
-});
+  run_id: external_exports.string().uuid().describe("Unique UUIDv4 for the stage. Regenerated server-side on submit."),
+  run_description: external_exports.string().optional().describe("Human-friendly run label matching the parent run."),
+  filename: external_exports.string().describe("Original filename of the benchmark stage report."),
+  prism_stage_index: external_exports.number().int().nonnegative().optional().describe("Sequential zero-based stage index within the run bundle."),
+  raw_report: external_exports.record(external_exports.string(), external_exports.unknown()).describe("Parsed Benchmark Report v0.2 object (treated as partial; see upstream BR v0.2 schema).")
+}).describe("Individual benchmark stage entry nested inside a run bundle.");
 var PrismSubmissionStateSchema = external_exports.enum([
   "staged",
   "submitted_pending_processing",
@@ -19097,13 +19095,10 @@ var PrismSubmissionStateSchema = external_exports.enum([
   "public",
   "promoted",
   "rejected"
-]);
+]).describe("Lifecycle state of a benchmark submission.");
 var ForkDetailSchema = external_exports.object({
-  /** UUID of the benchmark run that was forked */
-  original_run_id: external_exports.string(),
-  /** Human-readable label or description of the original run */
-  original_run_label: external_exports.string(),
-  /** Original author/submitter of the source benchmark */
+  original_run_id: external_exports.string().describe("UUID of the source benchmark run that was forked."),
+  original_run_label: external_exports.string().describe("Label or description of the source benchmark run."),
   original_author: external_exports.union([
     external_exports.object({
       username: external_exports.string(),
@@ -19112,123 +19107,67 @@ var ForkDetailSchema = external_exports.object({
       playground: external_exports.boolean().optional()
     }).passthrough(),
     external_exports.string()
-  ]).nullable().optional(),
-  /** GCS source bucket or prefix where the original benchmark was stored */
-  source_bucket: external_exports.string(),
-  /** ISO 8601 timestamp when the fork was created */
-  forked_at: external_exports.string()
-}).passthrough();
+  ]).nullable().optional().describe("Original author or submitter of the source benchmark."),
+  source_bucket: external_exports.string().describe("Source storage bucket or prefix of the original benchmark."),
+  forked_at: external_exports.string().describe("ISO 8601 timestamp when the fork was created.")
+}).passthrough().describe("Provenance details for a forked benchmark run.");
 var AgentProvenanceSchema = external_exports.object({
-  /** Identifier of the autonomous agent or CLI tool that packaged the submission. Example: "uBench-agent" */
-  agent_name: external_exports.string().optional(),
-  /** CLI or skill version used to submit. Example: "prism-cli/0.1.0" */
-  tool_version: external_exports.string().optional(),
-  /** Benchmark harness name if reported by agent. Example: "inference-perf" */
-  harness: external_exports.string().optional(),
-  /** Benchmark harness version if reported by agent. Example: "v0.5.0" */
-  harness_version: external_exports.string().optional(),
-  /** Git commit SHA of the benchmark harness or workload repo, if known. */
-  commit_sha: external_exports.string().optional(),
-  /** CI / cluster job URL or capsule identifier. */
-  job_url: external_exports.string().optional()
-}).passthrough();
+  agent_name: external_exports.string().optional().describe("Identifier of the agent or CLI tool that packaged the submission."),
+  tool_version: external_exports.string().optional().describe("CLI or skill version used to submit."),
+  harness: external_exports.string().optional().describe("Benchmark harness name if reported."),
+  harness_version: external_exports.string().optional().describe("Benchmark harness version if reported."),
+  commit_sha: external_exports.string().optional().describe("Git commit SHA of the benchmark harness or workload repository."),
+  job_url: external_exports.string().optional().describe("CI or cluster job URL or capsule identifier.")
+}).passthrough().describe("Provenance metadata describing the agent or CLI that packaged and submitted a run.");
 var DcoSignoffSchema = external_exports.object({
-  /** Full "Name <email@domain>" DCO 1.1 sign-off line. */
-  signed_off_by: external_exports.string().min(3),
-  /** ISO 8601 timestamp when sign-off was asserted. */
-  signed_at: external_exports.string(),
-  /** Source of sign-off ("cli-flag" | "experiment-manifest" | "web-wizard"). */
-  source: external_exports.enum(["cli-flag", "experiment-manifest", "web-wizard"]).optional()
-});
+  signed_off_by: external_exports.string().min(3).describe('Full "Name <email@domain>" DCO 1.1 sign-off line.'),
+  signed_at: external_exports.string().describe("ISO 8601 timestamp when sign-off was asserted."),
+  source: external_exports.enum(["cli-flag", "experiment-manifest", "web-wizard"]).optional().describe("How the sign-off was provided.")
+}).describe("Developer Certificate of Origin (DCO 1.1) sign-off record.");
 var PiiScrubSummarySchema = external_exports.object({
-  /** Whether automated PII scrubbing was executed on the bundle before upload. */
-  scrubbed: external_exports.boolean(),
-  /** ISO 8601 timestamp when PII scrubbing ran. */
-  scrubbed_at: external_exports.string(),
-  /** Total number of redactions applied across stages, manifests, and metadata. */
-  total_redactions: external_exports.number().int().nonnegative(),
-  /** Count of redactions broken down by category (e.g., secret, home_path, email, internal_host, private_ip). */
-  categories: external_exports.record(external_exports.string(), external_exports.number()).optional()
-});
+  scrubbed: external_exports.boolean().describe("Whether automated PII scrubbing ran on the bundle before upload."),
+  scrubbed_at: external_exports.string().describe("ISO 8601 timestamp when PII scrubbing ran."),
+  total_redactions: external_exports.number().int().nonnegative().describe("Total redactions applied across stages, manifests, and metadata."),
+  categories: external_exports.record(external_exports.string(), external_exports.number()).optional().describe("Redaction counts keyed by category.")
+}).describe("Summary of pre-upload PII and sensitive data scrubbing.");
 var PrismResultPayloadSchema = external_exports.object({
-  /** Unique identifier for the run. Generated as a unique UUIDv4 on staging. Example: "3f8c8b73-049e-4e4b-bb66-e8e08d6d63c3" */
-  runId: external_exports.string().uuid(),
-  /** Human-readable label representing the run. Example: "gemma-4-9b-it" */
-  runLabel: external_exports.string().min(1, "Missing benchmark run name."),
-  /** Standardized, canonical name of the target model being evaluated. Example: "meta-llama/Llama-3-8B-Instruct" */
-  model_name: external_exports.string().min(1, "Missing model name.").refine((val) => val !== "Unknown", { message: "Model name cannot be 'Unknown'" }),
-  /** Hardware metadata container. Rejects "Unknown" or "Unknown Hardware" on final upload. */
+  runId: external_exports.string().uuid().describe("Unique UUIDv4 for the run. Regenerated server-side on submit."),
+  runLabel: external_exports.string().min(1, "Missing benchmark run name.").describe("Human-readable label for the run."),
+  model_name: external_exports.string().min(1, "Missing model name.").refine((val) => val !== "Unknown", { message: "Model name cannot be 'Unknown'" }).describe('Canonical name of the evaluated model. Must not be "Unknown".'),
   hardware: external_exports.object({
-    /** Normalized name of the accelerator hardware. Example: "H100" or "TPU v6e" */
-    hardware_name: external_exports.string().min(1, "Missing hardware specification.").refine((val) => val !== "Unknown" && val !== "Unknown Hardware", { message: "Hardware specification cannot be 'Unknown'" }),
-    /** Total count of accelerator chips used. Example: 8 */
-    accelerator_count: external_exports.preprocess(
-      (val) => val === null || val === void 0 || val === "" ? null : Number(val),
-      external_exports.custom((val) => typeof val === "number" && !isNaN(val) && val >= 1, {
-        message: "Missing accelerator chip count."
-      })
-    )
-  }),
-  /** Target upload and parsing schema format. Must be exactly "brv02". */
-  format: external_exports.literal("brv02"),
-  /**
-   * Provenance tracking. Single ForkDetail for direct forks,
-   * or an array of ForkDetails if forked multiple times or coalesced from multiple forks.
-   */
+    hardware_name: external_exports.string().min(1, "Missing hardware specification.").refine((val) => val !== "Unknown" && val !== "Unknown Hardware", { message: "Hardware specification cannot be 'Unknown'" }).describe('Normalized accelerator name (for example "H100" or "TPU v6e"). Must not be "Unknown" or "Unknown Hardware".'),
+    accelerator_count: AcceleratorCountSchema
+  }).describe("Accelerator hardware metadata for the run."),
+  format: external_exports.literal("brv02").describe('Upload schema format identifier. Must be "brv02".'),
   forked_from: external_exports.union([
     ForkDetailSchema,
     external_exports.array(ForkDetailSchema)
-  ]).nullable().optional(),
-  /** Summary boolean indicator for forked benchmark runs */
-  forked: external_exports.boolean().optional(),
-  /** Author metadata representing the GitHub user who submitted the benchmark. */
+  ]).nullable().optional().describe("Single ForkDetail or array of ForkDetails for forked or coalesced runs."),
+  forked: external_exports.boolean().optional().describe("Whether this run was forked from an existing run."),
   github_author: external_exports.object({
-    /** GitHub username of the contributor. Example: "octocat" */
-    username: external_exports.string(),
-    /** Whether the submission was created under Playground Mode */
-    playground: external_exports.boolean().optional()
-  }).nullable().optional(),
-  /** Date and time when the benchmark run was submitted, formatted as an ISO 8601 string. Example: "2026-07-07T22:13:42.000Z" */
-  submitted_at: external_exports.string().datetime().nullable().optional(),
-  /** Selected "Well-Lit Path" optimization and deployment classification. Example: "optimized-baseline" */
-  well_lit_path: external_exports.string().nullable().optional(),
-  /** Free-form keywords used to group and filter runs. Persisted to run.keywords. Example: ["baseline", "latency"] */
-  tags: external_exports.array(external_exports.string()).nullable().optional(),
-  /** Name of the primary backend inference execution engine. Example: "vllm" | "tgi" | "sglang" */
-  inference_tool: external_exports.string().nullable().optional(),
-  /** Software version of the main inference execution tool. Example: "v0.4.2" */
-  inference_tool_version: external_exports.string().nullable().optional(),
-  /** Name of the load generation / benchmark harness tool. Example: "inference-perf" | "guidellm" */
-  benchmark_harness: external_exports.string().nullable().optional(),
-  /** Software version of the benchmark harness tool. Example: "v0.5.0" */
-  benchmark_harness_version: external_exports.string().nullable().optional(),
-  /** Flat key-value record mapping secondary software dependencies/tools to their versions. Example: { "guidellm": "v0.1.0" } */
-  other_tools: external_exports.record(external_exports.string(), external_exports.string()).nullable().optional(),
-  /** Flat key-value record mapping deployment configuration manifest files to their hosted URLs. Example: { "vllm_service": "https://github.com/.../vllm.yaml" } */
-  manifests: external_exports.record(external_exports.string(), external_exports.string()).nullable().optional(),
-  /** Flat key-value record mapping verification run logs/evidence to their storage bucket URLs. Example: { "run_log": "gs://llm-d-benchmarks/regressions/gemma2_9b/run.log" } */
-  evidence: external_exports.record(external_exports.string(), external_exports.string()).nullable().optional(),
-  /** Raw parsed YAML content dictionary harvested from run_metadata.yaml if found. */
-  run_metadata: external_exports.record(external_exports.string(), external_exports.unknown()).nullable().optional(),
-  /** User custom JSON metadata dictionary editable dynamically within the dashboard inline editor. */
-  metadata: external_exports.record(external_exports.string(), external_exports.unknown()).nullable().optional(),
-  /** Feedback reason for rejection or change requests, if any. */
-  feedback: external_exports.string().nullable().optional(),
-  /** Optional list of GitHub usernames requested by the contributor to review this submission. */
-  requested_reviewers: external_exports.array(external_exports.string()).nullable().optional(),
-  /** Shared logical campaign/experiment identifier grouping multi-arm runs (#185). */
-  experiment_id: external_exports.string().min(1).max(128).nullable().optional(),
-  /** Human-readable campaign/experiment label (#185). */
-  experiment_label: external_exports.string().min(1).max(256).nullable().optional(),
-  /** UUID of the designated baseline run within a multi-arm campaign (#185). */
-  baseline_run_id: external_exports.string().uuid().nullable().optional(),
-  /** Developer Certificate of Origin (DCO 1.1) sign-off metadata. */
-  dco_signoff: DcoSignoffSchema.nullable().optional(),
-  /** Structured provenance metadata when packaged/submitted by an agent or CLI harness. */
-  agent_provenance: AgentProvenanceSchema.nullable().optional(),
-  /** Summary of automated PII/sensitive data scrubbing executed prior to submission. */
-  pii_scrub_summary: PiiScrubSummarySchema.nullable().optional(),
-  /** Optional review metadata including reviewer and review status change history. */
+    username: external_exports.string().describe("GitHub username of the contributor."),
+    playground: external_exports.boolean().optional().describe("Whether the submission was created in Playground Mode.")
+  }).nullable().optional().describe("Author metadata populated server-side from the authenticated caller."),
+  submitted_at: external_exports.string().datetime().nullable().optional().describe("ISO 8601 submission timestamp set server-side."),
+  well_lit_path: external_exports.string().nullable().optional().describe('Well-Lit Path classification (for example "optimized-baseline").'),
+  tags: external_exports.array(external_exports.string()).nullable().optional().describe("Free-form keywords used to group and filter runs."),
+  inference_tool: external_exports.string().nullable().optional().describe('Primary inference engine name (for example "vllm" or "sglang").'),
+  inference_tool_version: external_exports.string().nullable().optional().describe("Version of the primary inference engine."),
+  benchmark_harness: external_exports.string().nullable().optional().describe("Load generator or benchmark harness name."),
+  benchmark_harness_version: external_exports.string().nullable().optional().describe("Version of the benchmark harness."),
+  other_tools: external_exports.record(external_exports.string(), external_exports.string()).nullable().optional().describe("Secondary tools mapped to their versions."),
+  manifests: external_exports.record(external_exports.string(), external_exports.string()).nullable().optional().describe("Deployment manifest names mapped to URLs or embedded contents."),
+  evidence: external_exports.record(external_exports.string(), external_exports.string()).nullable().optional().describe("Verification logs or evidence mapped to URLs or embedded contents."),
+  run_metadata: external_exports.record(external_exports.string(), external_exports.unknown()).nullable().optional().describe("Raw parsed dictionary harvested from run_metadata.yaml if present."),
+  metadata: external_exports.record(external_exports.string(), external_exports.unknown()).nullable().optional().describe("Custom JSON metadata dictionary."),
+  feedback: external_exports.string().nullable().optional().describe("Reviewer feedback for rejection or change requests."),
+  requested_reviewers: external_exports.array(external_exports.string()).nullable().optional().describe("GitHub usernames requested to review this submission."),
+  experiment_id: external_exports.string().min(1).max(128).nullable().optional().describe("Shared campaign or experiment identifier grouping multi-arm runs."),
+  experiment_label: external_exports.string().min(1).max(256).nullable().optional().describe("Human-readable campaign or experiment label."),
+  baseline_run_id: external_exports.string().uuid().nullable().optional().describe("UUID of the baseline run within a multi-arm campaign."),
+  dco_signoff: DcoSignoffSchema.nullable().optional().describe("DCO 1.1 sign-off metadata."),
+  agent_provenance: AgentProvenanceSchema.nullable().optional().describe("Provenance metadata when submitted by an agent or CLI."),
+  pii_scrub_summary: PiiScrubSummarySchema.nullable().optional().describe("Summary of pre-upload PII scrubbing."),
   review: external_exports.object({
     reviewer: external_exports.string().optional(),
     reviewedAt: external_exports.string().datetime().optional(),
@@ -19239,10 +19178,9 @@ var PrismResultPayloadSchema = external_exports.object({
       by: external_exports.string(),
       feedback: external_exports.string().nullable().optional()
     })).optional()
-  }).nullable().optional(),
-  /** Collection of stage-level benchmark metric documents. Rejects empty lists. */
-  entries: external_exports.array(PrismStageEntrySchema).nonempty()
-});
+  }).nullable().optional().describe("Review metadata and lifecycle transition history."),
+  entries: external_exports.array(PrismStageEntrySchema).nonempty().describe("Non-empty list of stage-level benchmark entries.")
+}).describe("Current internal v0 benchmark run bundle payload validated by validatePrismUploadStructure.");
 var ContextValueSchema = external_exports.object({ value: external_exports.string() });
 var PrismResultContextSchema = external_exports.object({
   submission_state: ContextValueSchema,
@@ -19260,7 +19198,127 @@ var PrismResultContextSchema = external_exports.object({
   experiment_id: ContextValueSchema.optional(),
   experiment_label: ContextValueSchema.optional(),
   baseline_run_id: ContextValueSchema.optional()
+}).describe("Custom object context metadata stored alongside a run object on GCS.");
+var ResultsSubmitTargetStateSchema = external_exports.enum([
+  "unlisted",
+  "submitted_pending_review",
+  "public",
+  "promoted"
+]).describe("Desired visibility state after submission validation. `public` and `promoted` require admin role or Playground Mode.");
+var ReviewDecisionStateSchema = external_exports.enum([
+  "public",
+  "promoted",
+  "rejected",
+  "changes_requested"
+]).describe("Allowed review decision status.");
+var StorageErrorBodySchema = external_exports.object({
+  error: external_exports.string().describe("Human-readable error message."),
+  code: external_exports.literal("storage_access_denied").optional().describe("Present when server credentials cannot access the backing bucket."),
+  bucket: external_exports.string().optional().describe("Backing bucket name when reporting a storage access error."),
+  permission: external_exports.string().optional().describe("Missing storage permission when reporting a storage access error."),
+  details: external_exports.string().optional().describe("Additional error detail string.")
+}).describe("Error response body returned on storage failures.");
+var ApiErrorResponseSchema = external_exports.object({
+  error: external_exports.string().describe("Human-readable error message."),
+  details: external_exports.unknown().optional().describe("Validation error list or diagnostic details."),
+  warnings: external_exports.unknown().optional().describe("Non-fatal validation warnings when applicable."),
+  state: PrismSubmissionStateSchema.optional().describe("Submission state when applicable."),
+  code: external_exports.literal("storage_access_denied").optional().describe("Present when server credentials cannot access the backing bucket."),
+  bucket: external_exports.string().optional().describe("Backing bucket name when reporting a storage access error."),
+  permission: external_exports.string().optional().describe("Missing storage permission when reporting a storage access error.")
+}).describe("Standard JSON error response from Results Store endpoints.");
+var ResultsListQuerySchema = external_exports.object({
+  limit: external_exports.string().optional().describe("Maximum number of runs to return (integer, default 10, max 100)."),
+  pageToken: external_exports.string().optional().describe("Opaque pagination token returned as nextPageToken by a previous list call."),
+  status: PrismSubmissionStateSchema.optional().describe("Filter runs by submission state."),
+  own: external_exports.string().optional().describe(`Set to "true" to return only the authenticated caller's submissions.`),
+  experimentId: external_exports.string().optional().describe("Filter runs by multi-arm campaign or experiment ID.")
 });
+var ResultsListItemSchema = PrismResultPayloadSchema.omit({ entries: true, forked_from: true }).extend({
+  state: PrismSubmissionStateSchema.describe("Current submission state loaded from object metadata."),
+  forked_from: external_exports.union([
+    ForkDetailSchema,
+    external_exports.array(ForkDetailSchema),
+    external_exports.boolean()
+  ]).nullable().optional().describe("Fork provenance details or boolean indicator."),
+  revision: external_exports.string().optional().describe("S3 store only: opaque revision tag that changes on every write to the run.")
+}).describe("Summary representation of a run returned in GET /api/results listings (omits entries).");
+var ResultsListResponseSchema = external_exports.object({
+  items: external_exports.array(ResultsListItemSchema).describe("Matching benchmark run summaries for the current page."),
+  nextPageToken: external_exports.string().nullable().describe("Cursor token for the next page, or null when no further results exist.")
+}).describe("Paginated list of benchmark run summaries.");
+var ResultsSubmitQuerySchema = external_exports.object({
+  targetState: ResultsSubmitTargetStateSchema.optional().describe("Desired visibility state after validation. Defaults to submitted_pending_review.")
+});
+var ResultsSubmitRequestSchema = PrismResultPayloadSchema.extend({
+  targetState: ResultsSubmitTargetStateSchema.optional().describe("Optional alternative to the targetState query parameter; stripped before storage.")
+}).describe("Request body for POST /api/results. Client-supplied runId and entries[].run_id are regenerated server-side.");
+var ResultsSubmitResponseSchema = external_exports.object({
+  success: external_exports.boolean().describe("Whether the submission succeeded."),
+  runId: external_exports.string().uuid().describe("Server-generated UUIDv4 assigned to the stored run."),
+  oldRunId: external_exports.string().optional().describe("Client-supplied runId sent in the request payload, if any."),
+  state: PrismSubmissionStateSchema.describe("Final submission state after synchronous validation."),
+  message: external_exports.string().describe("Human-readable confirmation message.")
+}).describe("Confirmation response returned when a run is submitted.");
+var ResultsGetResponseSchema = PrismResultPayloadSchema.extend({
+  submission_state: PrismSubmissionStateSchema.optional().describe("Current submission state injected from object storage metadata.")
+}).describe("Full benchmark run bundle returned by GET /api/results/{runId}.");
+var PromoteResultsRequestSchema = external_exports.object({
+  status: PrismSubmissionStateSchema.optional().describe("Optional target state. Defaults to submitted_pending_review from unlisted or submitted_pending_processing, or submitted_pending_processing from rejected or changes_requested.")
+}).describe("Optional request body for owner-initiated promotion.");
+var PromoteResultsResponseSchema = external_exports.object({
+  success: external_exports.boolean().describe("Whether the promotion succeeded."),
+  state: PrismSubmissionStateSchema.optional().describe("Resulting submission state."),
+  message: external_exports.string().optional().describe("Human-readable status message."),
+  updatedData: external_exports.unknown().optional().describe("Updated run payload with appended review history.")
+}).describe("Response returned by POST /api/results/{runId}/promote.");
+var ReviewResultsRequestSchema = external_exports.object({
+  status: ReviewDecisionStateSchema,
+  feedback: external_exports.string().optional().describe("Optional reviewer feedback recorded on the run."),
+  reviewer: external_exports.string().optional().describe("Optional reviewer display name override; defaults to the authenticated admin username.")
+}).describe("Admin review decision request body.");
+var ReviewResultsResponseSchema = external_exports.object({
+  success: external_exports.boolean().describe("Whether the review update succeeded."),
+  state: PrismSubmissionStateSchema.optional().describe("Resulting submission state."),
+  message: external_exports.string().optional().describe("Human-readable status message."),
+  updatedData: external_exports.unknown().optional().describe("Updated run payload including review metadata and history.")
+}).describe("Response returned by POST /api/results/{runId}/review.");
+var DeleteResultsResponseSchema = external_exports.object({
+  success: external_exports.boolean().describe("Whether the withdrawal or deletion succeeded."),
+  message: external_exports.string().describe("Human-readable status message.")
+}).describe("Response returned by DELETE /api/results/{runId}.");
+var ExportResultsQuerySchema = external_exports.object({
+  format: external_exports.enum(["zip", "yaml"]).optional().describe('Pass "yaml" to download a single BR v0.2 YAML file when the run has exactly one stage; otherwise returns a ZIP archive.')
+});
+var AgentToolingManifestSchema = external_exports.object({
+  name: external_exports.literal("prism-results"),
+  version: external_exports.string(),
+  baseUrl: external_exports.string().url(),
+  openapi: external_exports.string().url().describe("URL of the generated v0 OpenAPI 3.1.0 specification."),
+  endpoints: external_exports.object({
+    skillMd: external_exports.string().url(),
+    cliBundle: external_exports.string().url(),
+    exampleManifest: external_exports.string().url(),
+    installScript: external_exports.string().url()
+  }),
+  auth: external_exports.object({
+    method: external_exports.literal("github-device-flow"),
+    deviceFlowEnabled: external_exports.boolean(),
+    githubClientId: external_exports.string().nullable(),
+    configEndpoint: external_exports.string().url(),
+    exchangeEndpoint: external_exports.string().url(),
+    meEndpoint: external_exports.string().url(),
+    revokeEndpoint: external_exports.string().url()
+  }),
+  sha256: external_exports.object({
+    prismMjs: external_exports.string().nullable()
+  }),
+  quickStart: external_exports.object({
+    agentPrompt: external_exports.string(),
+    zeroCloneCli: external_exports.string(),
+    installSkill: external_exports.string()
+  })
+}).describe("Machine-readable discovery manifest for the hosted Prism agent skill, CLI bundle, and OpenAPI spec.");
 
 // src/utils/benchmarkValidator.js
 function validateFormat(fileContent, filename) {

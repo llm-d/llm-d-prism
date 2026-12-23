@@ -19,33 +19,11 @@ import { isPlaygroundMode } from '../../iam.ts';
 import { readResultPayload, writeResult, readResultMetadata } from '../gcs.ts';
 import { storageErrorStatus } from '../backend.ts';
 import { processSubmission } from '../processing.ts';
-import { PrismSubmissionState } from '../api.ts';
+import type { PromoteResultsRequest, PromoteResultsResponse } from '../api.ts';
 
-export interface PromoteResultsRequest {
-    status?: PrismSubmissionState;
-}
+export type { PromoteResultsRequest, PromoteResultsResponse };
 
-export interface PromoteResultsResponse {
-    success: boolean;
-    state?: PrismSubmissionState;
-    message?: string;
-    updatedData?: unknown;
-}
-
-/**
- * POST /api/results/:runId/promote
- *
- * Promotes a benchmark submission up the lifecycle.
- *
- * - **Headers:** `Authorization: Bearer prism_cli_v1...` or `X-Prism-Github-Token: <access_token>` (required, optional in playground mode)
- * - **Authorization Rules:**
- *     - **Playground Mode:** Full access to promote or resubmit any benchmark anonymously.
- *     - **Submitting User (Owner ONLY):**
- *         - `unlisted` -> `submitted_pending_review`
- *         - `rejected` / `changes_requested` -> `submitted_pending_processing` (triggers automated validation)
- *         - `submitted_pending_processing` -> `submitted_pending_review`
- *     - **Other users & Admins (for non-owned runs):** `403 Forbidden`.
- */
+/** POST /api/results/:runId/promote. Contract is defined in server/results/openapi.ts (docs/results-api.md). */
 export async function promoteResultsHandler(
     req: Request<{ runId: string }, PromoteResultsResponse | { error: string; details?: unknown }, PromoteResultsRequest>,
     res: Response<PromoteResultsResponse | { error: string; details?: unknown }>

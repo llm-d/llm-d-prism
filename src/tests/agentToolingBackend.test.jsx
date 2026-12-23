@@ -423,6 +423,7 @@ describe('Agent-Native Results Store Backend & Schema (#185, #186)', () => {
         expect(manRes.statusCode).toBe(200);
         expect(manRes.body.name).toBe('prism-results');
         expect(manRes.body.baseUrl).toBe('https://prism.llm-d.ai');
+        expect(manRes.body.openapi).toBe('https://prism.llm-d.ai/openapi.json');
         expect(manRes.body.endpoints).toEqual({
             skillMd: 'https://prism.llm-d.ai/api/results/agent/SKILL.md',
             cliBundle: 'https://prism.llm-d.ai/api/results/agent/prism.mjs',
@@ -532,6 +533,7 @@ describe('Agent-Native Results Store Backend & Schema (#185, #186)', () => {
         expect(llmsRes.body).toContain('[Standalone CLI Bundle (prism.mjs)](https://prism.llm-d.ai/api/results/agent/prism.mjs)');
         expect(llmsRes.body).toContain('[One-Line Skill Installer (install.sh)](https://prism.llm-d.ai/api/results/agent/install.sh)');
         expect(llmsRes.body).toContain('[Example Multi-Arm Manifest (experiment.yaml)](https://prism.llm-d.ai/api/results/agent/experiment.yaml)');
+        expect(llmsRes.body).toContain('[Results Store OpenAPI Spec (v0)](https://prism.llm-d.ai/openapi.json)');
 
         const { req: wkAgentReq, res: wkAgentRes } = createReqRes({
             method: 'GET',
@@ -626,6 +628,7 @@ describe('Agent-Native Results Store Backend & Schema (#185, #186)', () => {
             getAgentToolingManifestHandler(req, res);
 
             expect(res.statusCode).toBe(200);
+            expect(res.body.openapi).toBe('https://prism.llm-d.ai/openapi.json');
             expect(res.body.endpoints).toEqual({
                 skillMd: 'https://prism.llm-d.ai/api/results/agent/SKILL.md',
                 cliBundle: 'https://prism.llm-d.ai/api/results/agent/prism.mjs',

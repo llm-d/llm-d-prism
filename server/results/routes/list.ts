@@ -20,38 +20,11 @@ import { listResults, ListResultsResult as ResultsListResponse } from '../gcs.ts
 import { getResultsStoreBucket } from '../../buckets.js';
 import { isS3ResultsStore } from '../backend.ts';
 import { storageFailure, StorageErrorBody } from '../errors.ts';
-import { PrismSubmissionState } from '../api.ts';
+import type { ResultsListQuery } from '../api.ts';
 
-export interface ResultsListQuery {
-    limit?: string;
-    pageToken?: string;
-    status?: PrismSubmissionState;
-    own?: string;
-    experimentId?: string;
-}
+export type { ResultsListQuery };
 
-/**
- * GET /api/results
- * 
- * Lists benchmark runs from the active Prism results store (defined in RESULTS_STORE_BUCKET).
- * 
- * - **Headers:** `Authorization: Bearer prism_cli_v1...` or `X-Prism-Github-Token: <access_token>` (optional)
- * - **Query Parameters:**
- *     - `limit`: (Optional) Maximum number of results to return (integer, defaults to 10, max 100).
- *     - `pageToken`: (Optional) Pagination token retrieved from the nextPageToken of a prior list response.
- *     - `status`: (Optional) Filter by submission status (staged | submitted_pending_processing | submitted_pending_review | public | promoted).
- *     - `own`: (Optional) Filter to retrieve only the logged-in user's submissions (true | false).
- *     - `experimentId`: (Optional) Filter by multi-arm campaign/experiment ID.
- * - **Authorization Rules:**
- *     - **Playground Mode:** Default admin permissions for all callers.
- *     - **Admin:** Can list all benchmarks in all statuses.
- *     - **Standard User/Guest:**
- *         - Can list their own benchmarks in any status.
- *         - Can only list approved (`public` or `promoted`) benchmarks of other users.
- *         - Benchmarks in pending or rejected states belonging to other users are filtered out.
- * - **Errors:** `403` with `code: 'storage_access_denied'`, `bucket` and `permission` when the
- *   server's credentials can't list the results bucket; `500` for anything else.
- */
+/** GET /api/results. Contract is defined in server/results/openapi.ts (docs/results-api.md). */
 export async function listResultsHandler(
     req: Request<Record<string, never>, ResultsListResponse | StorageErrorBody, Record<string, never>, ResultsListQuery>,
     res: Response<ResultsListResponse | StorageErrorBody>

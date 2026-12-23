@@ -13,6 +13,7 @@ jobs:
       contents: read
     outputs:
       has_code_changes: ${{ steps.filter.outputs.code }}
+      has_openapi_doc_changes: ${{ steps.filter.outputs.openapi_docs }}
     steps:
       - name: Checkout source
         uses: actions/checkout@v7
@@ -27,6 +28,8 @@ jobs:
               - '!**/*.md'
               - '!LICENSE'
               - '!OWNERS'
+            openapi_docs:
+              - 'docs/results-api.md'
 
   # Go: lint, build, and test
   lint-and-test:
@@ -65,7 +68,7 @@ jobs:
   js-test:
     runs-on: ubuntu-latest
     needs: check-code-changes
-    if: needs.check-code-changes.outputs.has_code_changes == 'true'
+    if: needs.check-code-changes.outputs.has_code_changes == 'true' || needs.check-code-changes.outputs.has_openapi_doc_changes == 'true'
     steps:
       - name: Checkout source
         uses: actions/checkout@v7

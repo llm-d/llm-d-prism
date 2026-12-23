@@ -20,25 +20,11 @@ import { readResultPayload, readResultMetadata } from '../gcs.ts';
 import { getResultsStoreBucket } from '../../buckets.js';
 import { isS3ResultsStore } from '../backend.ts';
 import { storageFailure, StorageErrorBody } from '../errors.ts';
-import { PrismResultPayload } from '../api.ts';
+import type { ResultsGetResponse } from '../api.ts';
 
-export type ResultsGetResponse = PrismResultPayload;
+export type { ResultsGetResponse };
 
-/**
- * GET /api/results/:runId
- * 
- * Retrieves the complete payload of a single benchmark submission run bundle by its UUID.
- * 
- * - **Headers:** `Authorization: Bearer prism_cli_v1...` or `X-Prism-Github-Token: <access_token>` (optional)
- * - **Authorization Rules:**
- *     - **Playground Mode:** Full access for all callers.
- *     - **Admin:** Full access.
- *     - **Standard User/Guest:**
- *         - Can view their own benchmark run bundle in any state.
- *         - Can view other contributors' benchmark run bundle only if its state is `public` or `promoted`.
- *         - Returns `403 Forbidden` (or `404 Not Found`) if the user lacks permissions.
- * - **Response Format:** A JSON object representing the full benchmark result payload matching the `PrismResultPayload` interface (see api.ts).
- */
+/** GET /api/results/:runId. Contract is defined in server/results/openapi.ts (docs/results-api.md). */
 export async function getResultsHandler(req: Request, res: Response<ResultsGetResponse | StorageErrorBody>) {
     const { runId } = req.params;
 

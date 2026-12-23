@@ -28,13 +28,16 @@ import {
     getAgentInstallScriptHandler,
     getLlmsTxtHandler
 } from './routes/agent.ts';
+import { getOpenApiSpecHandler } from './openapi.ts';
 
 export const resultsRouter = Router();
 
 resultsRouter.get('/api/results', listResultsHandler);
 resultsRouter.post('/api/results', submitResultsHandler);
 
-// Zero-clone Agent Skill & Standalone CLI distribution routes (MUST precede /api/results/:runId)
+// Zero-clone Agent Skill, Standalone CLI, and OpenAPI discovery routes (MUST precede /api/results/:runId)
+resultsRouter.get('/openapi.json', getOpenApiSpecHandler);
+resultsRouter.get('/api/results/openapi.json', getOpenApiSpecHandler);
 resultsRouter.get('/api/results/agent', getAgentToolingManifestHandler);
 resultsRouter.get('/api/results/agent/SKILL.md', getAgentSkillMdHandler);
 resultsRouter.get('/api/results/agent/skill.md', getAgentSkillMdHandler);
@@ -65,6 +68,7 @@ export * from './routes/agent.ts';
 export * from './processing.ts';
 export * from './gcs.ts';
 export * from './api.ts';
+export * from './openapi.ts';
 export * from './exporter.ts';
 
 

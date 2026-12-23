@@ -20,29 +20,11 @@ import { readResultMetadata, readResultPayload, writeResult, deleteResult } from
 import { getResultsStoreBucket } from '../../buckets.js';
 import { isS3ResultsStore } from '../backend.ts';
 import { storageFailure } from '../errors.ts';
+import type { DeleteResultsResponse } from '../api.ts';
 
-export interface DeleteResultsResponse {
-    success: boolean;
-    message: string;
-}
+export type { DeleteResultsResponse };
 
-/**
- * DELETE /api/results/:runId
- *
- * Deletes or withdraws a benchmark result run bundle from the GCS Results Store.
- *
- * - **Headers:** `Authorization: Bearer prism_cli_v1...` or `X-Prism-Github-Token: <access_token>` (required, optional in playground mode)
- * - **Authorization Rules:**
- *     - **Playground Mode:** Full access to delete or withdraw any benchmark in RESULTS_STORE_BUCKET anonymously.
- *     - **Submitting User (Owner) / Admin:**
- *         - State `unlisted` or `rejected`: Permanently deletes the benchmark bundle off GCS.
- *         - State `submitted_pending_review`, `in_review`, `submitted_pending_processing`, `public`, or `promoted`:
- *           Demotes/withdraws the benchmark back to `unlisted` state (double-delete flow).
- *     - **Other users:** `403 Forbidden`.
- * - **Benchmark Checks:**
- *     - `runId` must be a valid UUID.
- *     - Benchmark must exist in the GCS Results Store.
- */
+/** DELETE /api/results/:runId. Contract is defined in server/results/openapi.ts (docs/results-api.md). */
 export async function deleteResultsHandler(
     req: Request<{ runId: string }, DeleteResultsResponse | { error: string; details?: unknown }>,
     res: Response<DeleteResultsResponse | { error: string; details?: unknown }>

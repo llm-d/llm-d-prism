@@ -24,7 +24,8 @@ node "$HOME/.cache/prism/prism.mjs" <command> [flags]
 | Hosted Endpoint | Description |
 | :--- | :--- |
 | `GET /llms.txt` | Standard `llms.txt` discovery index for AI agents |
-| `GET /api/results/agent` (or `/.well-known/agent.json`, `/.well-known/skills/index.json`) | JSON discovery manifest (`endpoints`, `auth`, `sha256.prismMjs`, `quickStart` recipes) |
+| `GET /openapi.json` (or `/api/results/openapi.json`) | Generated v0 OpenAPI 3.1.0 specification for direct HTTP callers (no Node CLI required) |
+| `GET /api/results/agent` (or `/.well-known/agent.json`, `/.well-known/skills/index.json`) | JSON discovery manifest (`openapi`, `endpoints`, `auth`, `sha256.prismMjs`, `quickStart` recipes) |
 | `GET /api/results/agent/SKILL.md` (or `/SKILL.md`, `/.well-known/skills/prism-results/SKILL.md`) | Live `SKILL.md` with host-specific zero-clone bootstrap header |
 | `GET /api/results/agent/prism.mjs` | Standalone bundled CLI (`X-Prism-CLI-SHA256` integrity header) |
 | `GET /api/results/agent/experiment.yaml` | Reference multi-arm `experiment.yaml` manifest |

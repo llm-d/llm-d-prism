@@ -20,32 +20,11 @@ import { readResultPayload, writeResult, readResultMetadata } from '../gcs.ts';
 import { getResultsStoreBucket } from '../../buckets.js';
 import { isS3ResultsStore } from '../backend.ts';
 import { storageFailure } from '../errors.ts';
-import { PrismSubmissionState } from '../api.ts';
+import type { PrismSubmissionState, ReviewResultsRequest, ReviewResultsResponse } from '../api.ts';
 
-export interface ReviewResultsRequest {
-    status: PrismSubmissionState;
-    feedback?: string;
-    reviewer?: string;
-}
+export type { ReviewResultsRequest, ReviewResultsResponse };
 
-export interface ReviewResultsResponse {
-    success: boolean;
-    state?: PrismSubmissionState;
-    message?: string;
-    updatedData?: unknown;
-}
-
-/**
- * POST /api/results/:runId/review
- *
- * Reviews (approves or rejects) a result store benchmark submission.
- *
- * - **Headers:** `Authorization: Bearer prism_cli_v1...` or `X-Prism-Github-Token: <access_token>` (required, optional in playground mode)
- * - **Authorization Rules:**
- *     - **Playground Mode:** Full access for all review operations anonymously.
- *     - **Admin:** Can approve (`public` / `promoted`) or reject (`rejected` / `changes_requested`).
- *     - **Non-Admin Users / Guests:** `403 Forbidden`.
- */
+/** POST /api/results/:runId/review. Contract is defined in server/results/openapi.ts (docs/results-api.md). */
 export async function reviewResultsHandler(
     req: Request<{ runId: string }, ReviewResultsResponse | { error: string; details?: unknown }, ReviewResultsRequest>,
     res: Response<ReviewResultsResponse | { error: string; details?: unknown }>

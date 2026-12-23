@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import type { PrismResultPayload, PrismSubmissionState, PrismResultContext } from './api.ts';
+import type { PrismResultPayload, PrismSubmissionState, PrismResultContext, ResultsListItem, ListResultsResult } from './api.ts';
 import { Storage } from '@google-cloud/storage';
 import {
     getResultsStoreBucket,
@@ -62,18 +62,7 @@ export function getPrismResultsPrefix(): string {
     return getResultsStorePrefix();
 }
 
-export type ResultsListItem = Omit<PrismResultPayload, 'entries' | 'forked_from'> & {
-    state: PrismSubmissionState;
-    forked_from?: PrismResultPayload['forked_from'] | boolean;
-    experiment_id?: string | null;
-    experiment_label?: string | null;
-    baseline_run_id?: string | null;
-    dco_signoff?: PrismResultPayload['dco_signoff'];
-    agent_provenance?: PrismResultPayload['agent_provenance'];
-    pii_scrub_summary?: PrismResultPayload['pii_scrub_summary'];
-    /** S3 store only: changes on every write to the run. */
-    revision?: string;
-};
+export type { ResultsListItem, ListResultsResult };
 
 export interface ListResultsOptions {
     limit: number;
@@ -83,11 +72,6 @@ export interface ListResultsOptions {
     experimentId?: string | null;
     username?: string | null;
     permission?: string;
-}
-
-export interface ListResultsResult {
-    items: ResultsListItem[];
-    nextPageToken: string | null;
 }
 
 function encodePageToken(tokenObj: { gcsToken: string; skipCount: number }): string {

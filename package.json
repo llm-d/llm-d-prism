@@ -16,6 +16,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "type-check": "tsc --noEmit",
+    "generate:openapi": "tsx server/results/openapi.ts",
+    "check:openapi": "tsx server/results/openapi.ts --check",
     "lint": "eslint .",
     "preview": "vite preview",
     "update-metrics": "python3 tools/update_arena_scores.py",

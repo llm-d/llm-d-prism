@@ -244,6 +244,11 @@ The application uses a **Backend-for-Frontend (BFF)** architecture to simplify s
   - Proxies requests to Google Cloud APIs, automatically injecting **Application Default Credentials (ADC)**.
   - Enforces Rate Limiting to prevent abuse.
 
+## API
+
+- **Results Store API (v0):** Human-readable reference at [docs/results-api.md](docs/results-api.md) and OpenAPI 3.1.0 spec at [server/results/openapi.json](server/results/openapi.json) (served at `GET /openapi.json` and `GET /api/results/openapi.json`). Both are generated from the Zod schemas in `server/results/api.ts`; this documents the current internal `v0` contract (`PrismResultPayload`) and may be replaced by a future `/v1` API. Regenerate with `npm run generate:openapi` and check for drift with `npm run check:openapi` (also verified by `npm test`).
+- **Agent discovery and CLI:** `GET /llms.txt`, `GET /api/results/agent`, and [skills/prism-results/SKILL.md](skills/prism-results/SKILL.md).
+
 ## Configuration
 
 ### Dependency Management

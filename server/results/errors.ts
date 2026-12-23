@@ -19,16 +19,10 @@
 // and an operator knows what to grant. Anything else stays a server error.
 
 import { ResultsStoreError } from './backend.ts';
+import type { StorageErrorBody } from './api.ts';
 
 export type StorageAction = 'list' | 'read' | 'write' | 'delete';
-
-export interface StorageErrorBody {
-    error: string;
-    code?: 'storage_access_denied';
-    bucket?: string;
-    permission?: string;
-    details?: string;
-}
+export type { StorageErrorBody };
 
 // The permission each action needs when the error message doesn't name one.
 const PERMISSION_FOR: Record<StorageAction, string> = {
