@@ -18489,6 +18489,50 @@ var extractSessionStats = (doc) => {
   const hasAny = Object.values(values).some((v) => v !== null);
   return hasAny ? values : null;
 };
+var brv02EngineComponents = (stack) => Array.isArray(stack) ? stack.filter((c) => c?.standardized && c.standardized.kind === "inference_engine") : [];
+var brv02Replicas = (comp) => {
+  const r = Number(comp?.standardized?.replicas);
+  return Number.isInteger(r) && r >= 1 ? r : 1;
+};
+function brv02StackAcceleratorCount(stack) {
+  let total = 0;
+  for (const comp of brv02EngineComponents(stack)) {
+    const count = Number(comp.standardized.accelerator?.count);
+    if (!Number.isFinite(count) || count <= 0) continue;
+    total += count * brv02Replicas(comp);
+  }
+  return total > 0 ? total : null;
+}
+var setPerReplicaCount = (comp, chips) => {
+  if (!comp.standardized.accelerator) comp.standardized.accelerator = {};
+  const replicas = brv02Replicas(comp);
+  if (chips % replicas === 0) {
+    comp.standardized.accelerator.count = chips / replicas;
+  } else {
+    comp.standardized.accelerator.count = chips;
+    comp.standardized.replicas = 1;
+  }
+};
+function applyBRV02StackAcceleratorCount(stack, accelerator_count) {
+  const countNum = Number(accelerator_count);
+  if (!Array.isArray(stack) || !Number.isFinite(countNum) || countNum <= 0) return stack;
+  const engines = brv02EngineComponents(stack);
+  if (engines.length === 0) {
+    stack.forEach((comp) => {
+      if (comp?.standardized) {
+        if (!comp.standardized.accelerator) comp.standardized.accelerator = {};
+        comp.standardized.accelerator.count = countNum;
+      }
+    });
+    return stack;
+  }
+  if (brv02StackAcceleratorCount(stack) === countNum) return stack;
+  const [primary, ...others] = engines;
+  const othersTotal = brv02StackAcceleratorCount(others) || 0;
+  const needed = countNum - othersTotal;
+  if (needed > 0) setPerReplicaCount(primary, needed);
+  return stack;
+}
 var extractComponents = (stack) => {
   const components = [];
   if (!Array.isArray(stack)) return components;
@@ -18547,7 +18591,7 @@ function parseReportV02(yamlText, filename) {
   const scenario = {
     model: modelVal,
     hardware: accelVal,
-    acceleratorCount: accel.count ?? (extractAcceleratorCount(accelVal) > 1 ? extractAcceleratorCount(accelVal) : null),
+    acceleratorCount: brv02StackAcceleratorCount(stack) ?? accel.count ?? (extractAcceleratorCount(accelVal) > 1 ? extractAcceleratorCount(accelVal) : null),
     tp: parallelism.tp ?? topology?.tp ?? null,
     role: topology?.mode === "disaggregated" ? "disaggregated" : std.role || "aggregate",
     topology,
@@ -19021,17 +19065,7 @@ function mutateRawReportMetadata(rawReport, {
     }
   }
   if (accelerator_count !== void 0 && accelerator_count !== null) {
-    const countNum = Number(accelerator_count);
-    if (!isNaN(countNum) && countNum > 0) {
-      if (newReport.scenario && Array.isArray(newReport.scenario.stack)) {
-        newReport.scenario.stack.forEach((comp) => {
-          if (comp.standardized) {
-            if (!comp.standardized.accelerator) comp.standardized.accelerator = {};
-            comp.standardized.accelerator.count = countNum;
-          }
-        });
-      }
-    }
+    applyBRV02StackAcceleratorCount(newReport.scenario?.stack, accelerator_count);
   }
   if (inference_tool !== void 0 || inference_tool_version !== void 0) {
     if (!newReport.scenario) newReport.scenario = {};
