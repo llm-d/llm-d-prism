@@ -414,9 +414,6 @@ const humanizeMetricKey = (key) => key
     .replace(/_/g, ' ')
     .replace(/\b\w/g, (c) => c.toUpperCase());
 
-// Percent-like units that a 0..1 series should be rescaled to 0-100 for.
-const PORTION_UNITS = new Set(['percent', 'fraction']);
-
 // Extract embedded per-timestamp series from results.observability.components[].
 // v0.2 shape: each component is a ComponentObservability whose `time_series` is a
 // TimeSeriesResourceMetrics -- one TimeSeriesData per named field (kv_cache_usage,
@@ -479,10 +476,13 @@ const extractTimeSeries = (obs) => {
         // a per-value heuristic would rescale only the sub-1% samples and
         // fabricate spikes in a series that legitimately dips near zero, and
         // deciding per component would scale one pod but not its neighbour.
-        const isPortion = !unitsConflict && typeof units === 'string'
-            && PORTION_UNITS.has(units.toLowerCase());
+        // Only a fraction series is rescaled: a percent series is already
+        // 0-100, even when every sample is <= 1 (an idle GPU, a low prefix
+        // cache hit rate).
+        const isFraction = !unitsConflict && typeof units === 'string'
+            && units.toLowerCase() === 'fraction';
         const allPoints = raw.flatMap(r => r.parsed);
-        const scale = isPortion && allPoints.every(p => p.value <= 1) ? 100 : 1;
+        const scale = isFraction && allPoints.every(p => p.value <= 1) ? 100 : 1;
         const t0 = raw.reduce((earliest, r) => Math.min(earliest, r.parsed[0].t), Infinity);
 
         out[field] = {
@@ -490,7 +490,7 @@ const extractTimeSeries = (obs) => {
             // Only claim percent when the values were actually rescaled: a
             // fraction series holding one >1 glitch sample stays a fraction
             // rather than being labelled "%" while reading ~0.
-            units: isPortion && scale === 100 ? 'percent' : units,
+            units: scale === 100 ? 'percent' : units,
             // Components disagreed on units, so the caller must not co-plot
             // them on one axis under a single label.
             ...(unitsConflict ? { unitsConflict: true } : {}),
