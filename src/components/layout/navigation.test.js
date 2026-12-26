@@ -112,8 +112,20 @@ describe('navigation.test.js', () => {
         assert.strictEqual(next.hash, '#samples');
         assert.strictEqual(planNavigation('?view=home', 'home', 'methodology').hash, '');
 
+        // ---------- Workload catalog ----------
+        // Opening a specific workload sets ?workload=; returning to the catalog clears it.
+        next = planNavigation('?view=home', 'home', 'workload-catalog', { workload: 'code-generation' });
+        assert.deepStrictEqual(query(next.search), { view: 'workload-catalog', workload: 'code-generation' });
+        assert.strictEqual(next.navigationParams.workload, 'code-generation');
+        next = planNavigation('?view=workload-catalog&workload=code-generation', 'workload-catalog', 'workload-catalog');
+        assert.deepStrictEqual(query(next.search), { view: 'workload-catalog' });
+        assert.strictEqual(next.navigationParams.workload, null);
+        // Leaving the workload catalog strips ?workload= so it never leaks into other views.
+        next = planNavigation('?view=workload-catalog&workload=code-generation', 'workload-catalog', 'results-store');
+        assert.deepStrictEqual(query(next.search), { view: 'results-store' });
+
         // ---------- navigationParams ----------
-        assert.deepStrictEqual(readNavigationParams('?view=model-leaderboard&recipe=r1'), { intent: null, recipes: null, baseline: null, recipe: 'r1', model: null });
+        assert.deepStrictEqual(readNavigationParams('?view=model-leaderboard&recipe=r1'), { intent: null, recipes: null, baseline: null, recipe: 'r1', model: null, workload: null });
         // Same values, same object: popstate within a view doesn't re-apply them.
         assert.strictEqual(sameNavigationParams({}, readNavigationParams('?view=home')), true);
         assert.strictEqual(sameNavigationParams({ recipe: 'r1' }, readNavigationParams('?recipe=r1')), true);
