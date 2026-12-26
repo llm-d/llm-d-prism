@@ -15,6 +15,7 @@
 import yaml from 'js-yaml';
 import { zipSync, strToU8 } from 'fflate';
 import { PrismResultPayload } from './api.ts';
+import { applyBRV02StackAcceleratorCount, brv02StackAcceleratorCount } from '../../src/utils/benchmarkReportV02Parser.js';
 
 /**
  * Sanitizes a string for safe filename and directory usage while preserving commas.
@@ -169,6 +170,7 @@ interface RawReportStackComponent {
     standardized?: {
         kind?: string;
         role?: string;
+        replicas?: number;
         tool?: string;
         tool_version?: string;
         model?: {
@@ -271,7 +273,9 @@ export function syncPayloadMetadataToRawReport(rawReport: unknown, payload: Pris
 
     const rawStack = Array.isArray(newReport.scenario?.stack) ? newReport.scenario.stack : [];
     const primaryAccel = rawStack.find((c) => c?.standardized?.accelerator)?.standardized?.accelerator;
-    const existingStackCount = primaryAccel?.count;
+    // Per-replica counts times replicas, summed over engine components, so a
+    // multi-replica or P/D stack is compared against the run total.
+    const existingStackCount = brv02StackAcceleratorCount(rawStack) ?? primaryAccel?.count;
     const existingStackModel = primaryAccel?.model;
 
     const explicitNum = typeof explicitTopLevelCount === 'number'
@@ -307,14 +311,7 @@ export function syncPayloadMetadataToRawReport(rawReport: unknown, payload: Pris
 
     if (resolvedCount !== undefined && resolvedCount !== null && resolvedCount > 0) {
         if (!newReport.scenario) newReport.scenario = {};
-        if (Array.isArray(newReport.scenario.stack)) {
-            newReport.scenario.stack.forEach((comp) => {
-                if (comp.standardized) {
-                    if (!comp.standardized.accelerator) comp.standardized.accelerator = {};
-                    comp.standardized.accelerator.count = resolvedCount;
-                }
-            });
-        }
+        applyBRV02StackAcceleratorCount(newReport.scenario.stack, resolvedCount);
     }
 
     // 4. Inference tool & version
