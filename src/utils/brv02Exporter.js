@@ -30,6 +30,55 @@ export function sanitizeFilename(name) {
         .substring(0, 100);
 }
 
+
+const MAX_ATTACHMENT_NAME_LENGTH = 200;
+const SAFE_ATTACHMENT_EXTENSION = /^\.[a-zA-Z0-9]{1,16}$/;
+
+function stripControlCharacters(raw) {
+    let result = '';
+    for (let i = 0; i < raw.length; i += 1) {
+        const code = raw.charCodeAt(i);
+        if (code >= 0x20 && code !== 0x7f) result += raw[i];
+    }
+    return result;
+}
+
+function cleanupAttachmentSegment(raw) {
+    return stripControlCharacters(String(typeof raw === 'string' ? raw : ''))
+        .replace(/[^a-zA-Z0-9.,_-]/g, '_')
+        .replace(/_+/g, '_')
+        .replace(/\.{2,}/g, '.')
+        .replace(/^[._\s]+/, '')
+        .replace(/[._\s]+$/, '');
+}
+
+function splitAttachmentExtension(name) {
+    const dotIndex = name.lastIndexOf('.');
+    const ext = name.slice(dotIndex);
+    if (!SAFE_ATTACHMENT_EXTENSION.test(ext)) return { stem: name, ext: '' };
+    return { stem: name.slice(0, dotIndex), ext };
+}
+
+function buildAttachmentCandidate(stem, suffix, ext, fallbackBase) {
+    const available = MAX_ATTACHMENT_NAME_LENGTH - suffix.length - ext.length;
+    const trimmedStem = stem.slice(0, Math.max(available, 0)).replace(/[._\s]+$/, '');
+    return `${trimmedStem || fallbackBase}${suffix}${ext}`;
+}
+
+export function resolveSafeAttachmentName(rawKey, fallbackBase, takenLowerNames) {
+    const fallback = cleanupAttachmentSegment(fallbackBase) || 'attachment';
+    const cleaned = cleanupAttachmentSegment(rawKey) || fallback;
+    const { stem, ext } = splitAttachmentExtension(cleaned);
+    let candidate = buildAttachmentCandidate(stem, '', ext, fallback);
+    let counter = 1;
+    while (takenLowerNames.has(candidate.toLowerCase())) {
+        candidate = buildAttachmentCandidate(stem, `_${counter}`, ext, fallback);
+        counter += 1;
+    }
+    takenLowerNames.add(candidate.toLowerCase());
+    return candidate;
+}
+
 /**
  * Returns canonical BRV0.2 filename for a given stage index.
  */
@@ -387,6 +436,8 @@ export function downloadRunBRV02(runPayloadOrStat, benchmarkData = []) {
     }
 
     const zipFiles = {};
+    const rootTaken = new Set(['evidence']);
+    const evidenceTaken = new Set();
     const sanitizedLabel = sanitizeFilename(runLabel);
     const shortRunId = rawRunId ? (rawRunId.split('-')[0] || rawRunId.substring(0, 8)) : '';
     const archiveName = shortRunId ? `${sanitizedLabel}-${shortRunId}` : sanitizedLabel;
@@ -404,12 +455,14 @@ export function downloadRunBRV02(runPayloadOrStat, benchmarkData = []) {
             : canonicalName.replace('.json.yaml', `_${count}.json.yaml`);
         const fullPath = `${archiveName}/${cleanStageName}`;
         zipFiles[fullPath] = strToU8(rawYaml);
+        rootTaken.add(cleanStageName.toLowerCase());
     });
 
     // Unpack locally attached manifest files
     attachedManifests.forEach((file) => {
-        if (file.name && file.content) {
-            zipFiles[`${archiveName}/${file.name}`] = strToU8(file.content);
+        if (file.content) {
+            const safeName = resolveSafeAttachmentName(file.name ?? '', 'manifest', rootTaken);
+            zipFiles[`${archiveName}/${safeName}`] = strToU8(file.content);
         }
     });
 
@@ -419,18 +472,21 @@ export function downloadRunBRV02(runPayloadOrStat, benchmarkData = []) {
             if (val.startsWith('data:')) {
                 const text = parseDataUri(val);
                 if (text !== null) {
-                    zipFiles[`${archiveName}/${filename}`] = strToU8(text);
+                    const safeName = resolveSafeAttachmentName(filename, 'manifest', rootTaken);
+                    zipFiles[`${archiveName}/${safeName}`] = strToU8(text);
                 }
             } else if (!val.startsWith('http://') && !val.startsWith('https://') && !val.startsWith('gs://')) {
-                zipFiles[`${archiveName}/${filename}`] = strToU8(val);
+                const safeName = resolveSafeAttachmentName(filename, 'manifest', rootTaken);
+                zipFiles[`${archiveName}/${safeName}`] = strToU8(val);
             }
         }
     });
 
     // Unpack locally attached evidence files
     attachedEvidence.forEach((file) => {
-        if (file.name && file.content) {
-            zipFiles[`${archiveName}/evidence/${file.name}`] = strToU8(file.content);
+        if (file.content) {
+            const safeName = resolveSafeAttachmentName(file.name ?? '', 'evidence', evidenceTaken);
+            zipFiles[`${archiveName}/evidence/${safeName}`] = strToU8(file.content);
         }
     });
 
@@ -440,10 +496,12 @@ export function downloadRunBRV02(runPayloadOrStat, benchmarkData = []) {
             if (val.startsWith('data:')) {
                 const text = parseDataUri(val);
                 if (text !== null) {
-                    zipFiles[`${archiveName}/evidence/${filename}`] = strToU8(text);
+                    const safeName = resolveSafeAttachmentName(filename, 'evidence', evidenceTaken);
+                    zipFiles[`${archiveName}/evidence/${safeName}`] = strToU8(text);
                 }
             } else if (!val.startsWith('http://') && !val.startsWith('https://') && !val.startsWith('gs://')) {
-                zipFiles[`${archiveName}/evidence/${filename}`] = strToU8(val);
+                const safeName = resolveSafeAttachmentName(filename, 'evidence', evidenceTaken);
+                zipFiles[`${archiveName}/evidence/${safeName}`] = strToU8(val);
             }
         }
     });

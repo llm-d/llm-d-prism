@@ -29,6 +29,55 @@ export function sanitizeFilename(name: string): string {
         .substring(0, 100);
 }
 
+
+const MAX_ATTACHMENT_NAME_LENGTH = 200;
+const SAFE_ATTACHMENT_EXTENSION = /^\.[a-zA-Z0-9]{1,16}$/;
+
+function stripControlCharacters(raw: string): string {
+    let result = '';
+    for (let i = 0; i < raw.length; i += 1) {
+        const code = raw.charCodeAt(i);
+        if (code >= 0x20 && code !== 0x7f) result += raw[i];
+    }
+    return result;
+}
+
+function cleanupAttachmentSegment(raw: string): string {
+    return stripControlCharacters(raw)
+        .replace(/[^a-zA-Z0-9.,_-]/g, '_')
+        .replace(/_+/g, '_')
+        .replace(/\.{2,}/g, '.')
+        .replace(/^[._\s]+/, '')
+        .replace(/[._\s]+$/, '');
+}
+
+function splitAttachmentExtension(name: string): { stem: string; ext: string } {
+    const dotIndex = name.lastIndexOf('.');
+    const ext = name.slice(dotIndex);
+    if (!SAFE_ATTACHMENT_EXTENSION.test(ext)) return { stem: name, ext: '' };
+    return { stem: name.slice(0, dotIndex), ext };
+}
+
+function buildAttachmentCandidate(stem: string, suffix: string, ext: string, fallbackBase: string): string {
+    const available = MAX_ATTACHMENT_NAME_LENGTH - suffix.length - ext.length;
+    const trimmedStem = stem.slice(0, Math.max(available, 0)).replace(/[._\s]+$/, '');
+    return `${trimmedStem || fallbackBase}${suffix}${ext}`;
+}
+
+export function resolveSafeAttachmentName(rawKey: string, fallbackBase: string, takenLowerNames: Set<string>): string {
+    const fallback = cleanupAttachmentSegment(typeof fallbackBase === 'string' ? fallbackBase : '') || 'attachment';
+    const cleaned = cleanupAttachmentSegment(typeof rawKey === 'string' ? rawKey : '') || fallback;
+    const { stem, ext } = splitAttachmentExtension(cleaned);
+    let candidate = buildAttachmentCandidate(stem, '', ext, fallback);
+    let counter = 1;
+    while (takenLowerNames.has(candidate.toLowerCase())) {
+        candidate = buildAttachmentCandidate(stem, `_${counter}`, ext, fallback);
+        counter += 1;
+    }
+    takenLowerNames.add(candidate.toLowerCase());
+    return candidate;
+}
+
 /**
  * Returns canonical BRV0.2 filename for a given stage index.
  */
@@ -357,6 +406,8 @@ export function createRunZipBuffer(payload: PrismResultPayload): { buffer: Buffe
     const shortRunId = rawRunId ? (rawRunId.split('-')[0] || rawRunId.substring(0, 8)) : '';
     const archiveName = shortRunId ? `${runLabel}-${shortRunId}` : runLabel;
     const zipFiles: Record<string, Uint8Array> = {};
+    const rootTaken = new Set<string>(['evidence']);
+    const evidenceTaken = new Set<string>();
 
     const entries = payload.entries || [];
     const stageNameCounts = new Map<string, number>();
@@ -372,6 +423,7 @@ export function createRunZipBuffer(payload: PrismResultPayload): { buffer: Buffe
             : canonicalName.replace('.json.yaml', `_${count}.json.yaml`);
         const fullPath = `${archiveName}/${cleanStageName}`;
         zipFiles[fullPath] = strToU8(rawYaml);
+        rootTaken.add(cleanStageName.toLowerCase());
     });
 
     // Unpack inline data: URIs from manifests into root folder of ZIP
@@ -380,7 +432,8 @@ export function createRunZipBuffer(payload: PrismResultPayload): { buffer: Buffe
             if (val && typeof val === 'string' && val.startsWith('data:')) {
                 const text = parseDataUri(val);
                 if (text !== null) {
-                    zipFiles[`${archiveName}/${filename}`] = strToU8(text);
+                    const safeName = resolveSafeAttachmentName(filename, 'manifest', rootTaken);
+                    zipFiles[`${archiveName}/${safeName}`] = strToU8(text);
                 }
             }
         });
@@ -392,7 +445,8 @@ export function createRunZipBuffer(payload: PrismResultPayload): { buffer: Buffe
             if (val && typeof val === 'string' && val.startsWith('data:')) {
                 const text = parseDataUri(val);
                 if (text !== null) {
-                    zipFiles[`${archiveName}/evidence/${filename}`] = strToU8(text);
+                    const safeName = resolveSafeAttachmentName(filename, 'evidence', evidenceTaken);
+                    zipFiles[`${archiveName}/evidence/${safeName}`] = strToU8(text);
                 }
             }
         });
