@@ -145,7 +145,7 @@ export const LeaderboardEntrySchema = z.object({
     prefix_cache_hit_rate_pct: z.number().min(0).max(100).optional(),
   }),
   
-  // Cost Aggregation (Derived & Overrideable)
+  // Cost Aggregation (Derived & Overridable)
   cost_analysis: z.object({
     hourly_rate_usd: z.number(),
     cost_per_1m_output_tokens_usd: z.number(),
