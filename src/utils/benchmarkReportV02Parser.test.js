@@ -362,6 +362,39 @@ describe('NTPOT extraction and issue #144 resolution', () => {
         expect(entry.metrics.ntpot_p50).toBe(22);
     });
 
+    it('uses inter-token latency as TPOT when the report omits time_per_output_token', () => {
+        const report = {
+            version: '0.2',
+            scenario: {
+                stack: [{ standardized: { role: 'aggregate', model: { name: 'facebook/opt-125m' }, accelerator: { model: 'CPU' } } }],
+                load: { standardized: { tool: 'guidellm' } },
+            },
+            results: {
+                request_performance: {
+                    aggregate: {
+                        latency: {
+                            inter_token_latency: { mean: 165.3, p50: 170.4, p99: 190.0, units: 'ms/token' },
+                            normalized_time_per_output_token: { mean: 172.2, units: 'ms/token' },
+                            request_latency: { mean: 5.28, units: 's' },
+                        },
+                    },
+                },
+            },
+        };
+
+        const stage = parseReportV02(report, 'guidellm.yaml');
+        expect(stage.performance.tpotMean).toBeCloseTo(165.3);
+        expect(stage.performance.tpotP50).toBeCloseTo(170.4);
+        expect(stage.performance.tpotP99).toBeCloseTo(190.0);
+        expect(stage.performance.itlMean).toBeCloseTo(165.3);
+        expect(stage.performance.ntpotMean).toBeCloseTo(172.2);
+
+        const entry = stageToEntry(stage);
+        expect(entry.tpot).toBeCloseTo(165.3);
+        expect(entry.metrics.tpot).toBeCloseTo(165.3);
+        expect(entry.itl).toBeCloseTo(165.3);
+    });
+
     it('falls back to TPOT for NTPOT when normalized_time_per_output_token is absent', () => {
         const report = {
             version: '0.2',
