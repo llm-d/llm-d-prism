@@ -17,9 +17,10 @@
 //
 // Next-gen framing (decided 2026-11-03): the Leaderboard is for consumers and
 // the Results Store is for everybody else, so both sit at the top level. The
-// benchmark browser, workload catalog and schema explorer aren't linked from
-// anywhere any more. Their routes still resolve, so old links and share links
-// keep working, until we decide whether to delete them (specs/changes/next-gen-framing).
+// workload catalog is linked from the footer's Explore section; the benchmark
+// browser and schema explorer remain unlinked. Their routes still resolve, so
+// old links and share links keep working, until we decide whether to delete
+// them (specs/changes/next-gen-framing).
 import { Trophy, Route, Database, Compass, Split, Server, Activity, UploadCloud, BookOpen, FileJson, Ruler } from 'lucide-react';
 
 export const REPO_URL = 'https://github.com/llm-d/llm-d-prism';
@@ -157,6 +158,7 @@ export function readNavigationParams(search) {
         baseline: params.get('baseline') || null,
         recipe: params.get('recipe') || null,
         model: params.get('model') || null,
+        workload: params.get('workload') || null,
     };
 }
 
@@ -235,6 +237,16 @@ export function planNavigation(search, from, to, extra = {}) {
         if (obj.tab) params.set('tab', obj.tab);
         if (obj.intent === 'compare') params.set('intent', 'compare');
         resolved.intent = obj.intent === 'compare' ? 'compare' : null;
+    } else if (to === 'workload-catalog') {
+        ['intent', 'recipes', 'baseline', 'recipe', 'model'].forEach((k) => params.delete(k));
+        if (obj.workload) {
+            params.set('workload', String(obj.workload));
+            resolved.workload = String(obj.workload);
+        } else {
+            params.delete('workload');
+            resolved.workload = null;
+        }
+        resolved.intent = null;
     } else {
         ['intent', 'recipes', 'baseline', 'recipe', 'model'].forEach((k) => params.delete(k));
         resolved.intent = null;

@@ -89,6 +89,7 @@ export default function SiteFooter({ onNavigate, gitCommit, gitDescribe }) {
                     <ul className="mt-3 space-y-2 text-zinc-600">
                         {link('home', 'Home')}
                         {views.map((v) => link(v.view, v.label))}
+                        {link('workload-catalog', 'Workload catalog')}
                         {link(submit.view, submit.label)}
                     </ul>
                 </div>
